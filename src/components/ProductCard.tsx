@@ -28,7 +28,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           e.preventDefault();
           navigate(`/product/${product.slug}`);
         }}
-        className="block relative aspect-[4/3] bg-[#F7F6F2] overflow-hidden"
+        className="block relative aspect-square bg-[#F7F6F2] overflow-hidden"
       >
         {primaryImage && !imgError ? (
           <img
@@ -36,7 +36,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             alt={product.name}
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
-            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+            className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]"
           />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#101010] to-[#262626] text-white/80 p-6 text-center">

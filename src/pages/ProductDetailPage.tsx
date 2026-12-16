@@ -109,7 +109,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
             <div
               onMouseMove={handleMouseMove}
               onClick={() => setZoomActive((z) => !z)}
-              className={`relative aspect-[4/3] bg-white border border-[#101010]/10 rounded-lg overflow-hidden ${
+              className={`relative aspect-square max-h-[600px] mx-auto w-full bg-[#F7F6F2] border border-[#101010]/10 rounded-lg overflow-hidden ${
                 zoomActive ? 'cursor-zoom-out' : 'cursor-zoom-in'
               }`}
             >
@@ -127,7 +127,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
                         }
                       : undefined
                   }
-                  className="w-full h-full object-cover transition-transform duration-200"
+                  className="w-full h-full object-contain transition-transform duration-200"
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center bg-[#101010] text-white p-8">
@@ -174,12 +174,12 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
                         : 'border-[#101010]/15 hover:border-[#101010]/45'
                     }`}
                   >
-                    <div className="aspect-[4/3] bg-[#F7F6F2]">
+                    <div className="aspect-square bg-[#F7F6F2]">
                       <img
                         src={img.imageUrl}
                         alt={img.altText}
                         referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-contain"
                       />
                     </div>
                     <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#101010]/80 truncate">

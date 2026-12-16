@@ -306,14 +306,14 @@ export const CartPage: React.FC = () => {
                         e.preventDefault();
                         navigate(`/product/${item.slug}`);
                       }}
-                      className="w-full sm:w-32 aspect-[4/3] bg-[#F7F6F2] rounded overflow-hidden shrink-0"
+                      className="w-full sm:w-28 aspect-square bg-[#F7F6F2] rounded overflow-hidden shrink-0"
                     >
                       {item.imageUrl && (
                         <img
                           src={item.imageUrl}
                           alt={item.name}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       )}
                     </a>

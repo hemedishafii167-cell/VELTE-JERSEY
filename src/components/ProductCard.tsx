@@ -28,7 +28,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           e.preventDefault();
           navigate(`/product/${product.slug}`);
         }}
-        className="block relative aspect-square bg-[#F7F6F2] overflow-hidden"
+        className="block relative aspect-[4/5] bg-[#F7F6F2] overflow-hidden"
       >
         {primaryImage && !imgError ? (
           <img

@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import * as dotenv from 'dotenv';
+import sharp from 'sharp';
 import { createServer as createViteServer } from 'vite';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
@@ -41,9 +42,72 @@ const PORT = Number(process.env['PORT']) || 3000;
 const UPLOADS_DIR = path.resolve(
   process.env['UPLOADS_DIR'] || path.join(process.cwd(), 'uploads')
 );
+const UPLOAD_VARIANTS_DIR = path.resolve(UPLOADS_DIR, 'variants');
+const RESPONSIVE_WIDTHS = [480, 960] as const;
 
-app.use(express.json({ limit: '6mb' }));
-app.use('/uploads', express.static(UPLOADS_DIR));
+async function ensureResponsiveVariant(
+  originalPath: string,
+  filename: string,
+  width: number
+): Promise<string | null> {
+  const baseName = path.parse(filename).name;
+  const variantFilename = `${baseName}-${width}w.webp`;
+  const variantPath = path.resolve(UPLOAD_VARIANTS_DIR, variantFilename);
+  if (!variantPath.startsWith(UPLOAD_VARIANTS_DIR + path.sep)) {
+    return null;
+  }
+
+  if (fs.existsSync(variantPath)) {
+    return variantPath;
+  }
+
+  await fs.promises.mkdir(UPLOAD_VARIANTS_DIR, { recursive: true });
+  await sharp(originalPath)
+    .rotate()
+    .resize({
+      width,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
+    .webp({ quality: 86 })
+    .toFile(variantPath);
+
+  return variantPath;
+}
+
+app.use(express.json({ limit: '10mb' }));
+app.get('/uploads/:filename', async (req, res, next) => {
+  const widthParam = Number(req.query['w']);
+  if (!RESPONSIVE_WIDTHS.includes(widthParam as (typeof RESPONSIVE_WIDTHS)[number])) {
+    next();
+    return;
+  }
+
+  const filename = path.basename(req.params.filename || '');
+  if (!filename || filename !== req.params.filename) {
+    res.status(400).end();
+    return;
+  }
+
+  const originalPath = path.resolve(UPLOADS_DIR, filename);
+  if (!originalPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(originalPath)) {
+    next();
+    return;
+  }
+
+  try {
+    const variantPath = await ensureResponsiveVariant(originalPath, filename, widthParam);
+    if (variantPath) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.sendFile(variantPath);
+      return;
+    }
+  } catch {
+    // Fall back to serving the preserved original file untouched
+  }
+  next();
+});
+app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '30d' }));
 
 function slugify(value: string): string {
   return value
@@ -1314,8 +1378,8 @@ app.post('/api/admin/upload', requireAuth, requireAdmin, async (req, res) => {
 
     const ext = match[2] === 'jpeg' ? 'jpg' : match[2];
     const buffer = Buffer.from(match[3], 'base64');
-    if (buffer.length > 4 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image must be 4MB or smaller.' });
+    if (buffer.length > 6 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image must be 6MB or smaller.' });
       return;
     }
 
@@ -1328,7 +1392,16 @@ app.post('/api/admin/upload', requireAuth, requireAdmin, async (req, res) => {
       return;
     }
 
+    // Preserve the exact original uploaded image without cropping or distortion
     await fs.promises.writeFile(targetPath, buffer);
+
+    // Pre-generate aspect-ratio-preserving responsive display sizes
+    await Promise.all(
+      RESPONSIVE_WIDTHS.map((width) =>
+        ensureResponsiveVariant(targetPath, filename, width).catch(() => null)
+      )
+    );
+
     res.status(201).json({ imageUrl: `/uploads/${filename}` });
   } catch (error) {
     console.error('Upload failed:', error);

@@ -1,14 +1,14 @@
 import { authFetch } from './firebase.ts';
 
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 
 export async function uploadAdminImage(file: File): Promise<string> {
   if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
     throw new Error('Only JPEG, PNG, or WEBP images are supported.');
   }
   if (file.size > MAX_IMAGE_BYTES) {
-    throw new Error('Image must be 4MB or smaller.');
+    throw new Error('Image must be 6MB or smaller.');
   }
 
   const dataUrl = await new Promise<string>((resolve, reject) => {

@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Shield } from 'lucide-react';
+import React from 'react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatMoney } from '../lib/format.ts';
+import { ProductImage } from './ProductImage.tsx';
 import type { ProductDTO } from '../types/velte.ts';
 
 interface ProductCardProps {
@@ -10,7 +10,6 @@ interface ProductCardProps {
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const { navigate, currency } = useStore();
-  const [imgError, setImgError] = useState(false);
 
   const primaryImage =
     product.images.find((img) => img.viewType === 'front')?.imageUrl ||
@@ -28,22 +27,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           e.preventDefault();
           navigate(`/product/${product.slug}`);
         }}
-        className="block relative aspect-[4/5] bg-[#F7F6F2] overflow-hidden"
+        className="block"
       >
-        {primaryImage && !imgError ? (
-          <img
-            src={primaryImage}
-            alt={product.name}
-            referrerPolicy="no-referrer"
-            onError={() => setImgError(true)}
-            className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]"
-          />
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#101010] to-[#262626] text-white/80 p-6 text-center">
-            <Shield className="w-8 h-8 text-[#D4AF37] mb-2" />
-            <span className="font-display text-lg tracking-wider uppercase">{product.name}</span>
-          </div>
-        )}
+        <ProductImage
+          src={primaryImage}
+          alt={product.name}
+          fallbackTitle={product.name}
+          aspectClassName="aspect-[4/5]"
+          sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+          imgClassName="transition-transform duration-300 group-hover:scale-[1.03]"
+        />
       </a>
 
       <div className="p-5 flex flex-col flex-1 justify-between gap-3">

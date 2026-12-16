@@ -4,7 +4,6 @@ import {
   Check,
   Minus,
   Plus,
-  Shield,
   ShoppingBag,
   ZoomIn,
   ZoomOut,
@@ -12,6 +11,7 @@ import {
 import { useStore } from '../context/StoreContext.tsx';
 import { formatMoney, VIEW_TYPE_LABELS } from '../lib/format.ts';
 import { ProductCard } from '../components/ProductCard.tsx';
+import { ProductImage } from '../components/ProductImage.tsx';
 
 interface ProductDetailPageProps {
   slug: string;
@@ -27,14 +27,12 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
   const [addedFeedback, setAddedFeedback] = useState<boolean>(false);
-  const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
     setSelectedImageIdx(0);
     setZoomActive(false);
     setQuantity(1);
     setAddedFeedback(false);
-    setImgError(false);
 
     if (product) {
       const firstInStock = product.variants.find((v) => v.isActive && v.quantity > 0);
@@ -109,32 +107,27 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
             <div
               onMouseMove={handleMouseMove}
               onClick={() => setZoomActive((z) => !z)}
-              className={`relative aspect-square max-h-[600px] mx-auto w-full bg-[#F7F6F2] border border-[#101010]/10 rounded-lg overflow-hidden ${
+              className={`relative border border-[#101010]/10 rounded-lg overflow-hidden ${
                 zoomActive ? 'cursor-zoom-out' : 'cursor-zoom-in'
               }`}
             >
-              {activeImage && !imgError ? (
-                <img
-                  src={activeImage.imageUrl}
-                  alt={activeImage.altText || product.name}
-                  referrerPolicy="no-referrer"
-                  onError={() => setImgError(true)}
-                  style={
-                    zoomActive
-                      ? {
-                          transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%`,
-                          transform: 'scale(1.9)',
-                        }
-                      : undefined
-                  }
-                  className="w-full h-full object-contain transition-transform duration-200"
-                />
-              ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center bg-[#101010] text-white p-8">
-                  <Shield className="w-10 h-10 text-[#D4AF37] mb-3" />
-                  <p className="font-display text-2xl uppercase">{product.name}</p>
-                </div>
-              )}
+              <ProductImage
+                src={activeImage?.imageUrl}
+                alt={activeImage?.altText || product.name}
+                fallbackTitle={product.name}
+                aspectClassName="aspect-square max-h-[600px] mx-auto w-full"
+                loading="eager"
+                sizes="(max-width: 1024px) 100vw, 58vw"
+                imgStyle={
+                  zoomActive
+                    ? {
+                        transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%`,
+                        transform: 'scale(1.9)',
+                      }
+                    : undefined
+                }
+                imgClassName="transition-transform duration-200"
+              />
 
               <button
                 type="button"
@@ -166,7 +159,6 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
                     onClick={() => {
                       setSelectedImageIdx(idx);
                       setZoomActive(false);
-                      setImgError(false);
                     }}
                     className={`text-left rounded-md overflow-hidden border transition-colors cursor-pointer bg-white ${
                       idx === selectedImageIdx
@@ -174,14 +166,13 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
                         : 'border-[#101010]/15 hover:border-[#101010]/45'
                     }`}
                   >
-                    <div className="aspect-square bg-[#F7F6F2]">
-                      <img
-                        src={img.imageUrl}
-                        alt={img.altText}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
+                    <ProductImage
+                      src={img.imageUrl}
+                      alt={img.altText}
+                      fallbackTitle={product.name}
+                      aspectClassName="aspect-square"
+                      sizes="180px"
+                    />
                     <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#101010]/80 truncate">
                       {VIEW_TYPE_LABELS[img.viewType] || `View ${idx + 1}`}
                     </div>

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatMoney, formatSingleCurrency } from '../lib/format.ts';
+import { ProductImage } from '../components/ProductImage.tsx';
 import type { OrderDTO } from '../types/velte.ts';
 
 interface OrderReceiptState {
@@ -306,16 +307,15 @@ export const CartPage: React.FC = () => {
                         e.preventDefault();
                         navigate(`/product/${item.slug}`);
                       }}
-                      className="w-full sm:w-28 aspect-square bg-[#F7F6F2] rounded overflow-hidden shrink-0"
+                      className="w-full sm:w-28 rounded overflow-hidden shrink-0 block"
                     >
-                      {item.imageUrl && (
-                        <img
-                          src={item.imageUrl}
-                          alt={item.name}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-contain"
-                        />
-                      )}
+                      <ProductImage
+                        src={item.imageUrl}
+                        alt={item.name}
+                        fallbackTitle={item.name}
+                        aspectClassName="aspect-square"
+                        sizes="120px"
+                      />
                     </a>
 
                     <div className="flex-1 flex flex-col justify-between gap-3">
@@ -461,6 +461,35 @@ export const CartPage: React.FC = () => {
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* Checkout Item Thumbnails */}
+              <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
+                {cart.map((item) => (
+                  <div key={`checkout-${item.variantId}`} className="flex items-center gap-3 text-xs">
+                    <div className="w-12 shrink-0 rounded overflow-hidden border border-[#101010]/10">
+                      <ProductImage
+                        src={item.imageUrl}
+                        alt={item.name}
+                        fallbackTitle={item.name}
+                        aspectClassName="aspect-square"
+                        sizes="48px"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium text-[#101010] truncate">{item.name}</p>
+                      <p className="text-[#101010]/60">
+                        Size {item.size} × {item.quantity}
+                      </p>
+                    </div>
+                    <span className="font-mono text-[#101010] tabular-nums shrink-0">
+                      {formatSingleCurrency(
+                        (currency === 'TZS' ? item.priceTzs : item.priceUsd) * item.quantity,
+                        currency
+                      )}
+                    </span>
+                  </div>
+                ))}
               </div>
 
               <div className="space-y-2 py-3 border-y border-[#101010]/10 text-sm">

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, CheckCircle2, Upload } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
+import { ProductImage } from '../components/ProductImage.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { uploadAdminImage } from '../lib/uploadImage.ts';
 
@@ -220,18 +221,29 @@ export const HomePage: React.FC = () => {
                     }}
                     className="block w-full h-full"
                   >
-                    <img
-                      src={cat.imageUrl}
-                      alt={cat.name}
-                      referrerPolicy="no-referrer"
-                      className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04] ${
-                        cat.imageUrl.includes('Premium_VELTE_Kilimanjaro_Jersey')
-                          ? 'object-[50%_38%]'
-                          : cat.imageUrl.includes('image_86b3e0f7')
-                            ? 'object-[50%_28%]'
-                            : 'object-center'
-                      }`}
-                    />
+                    {cat.imageUrl.startsWith('/uploads/') ? (
+                      <ProductImage
+                        src={cat.imageUrl}
+                        alt={cat.name}
+                        fallbackTitle={cat.name}
+                        aspectClassName="aspect-[4/3]"
+                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
+                        imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                      />
+                    ) : (
+                      <img
+                        src={cat.imageUrl}
+                        alt={cat.name}
+                        referrerPolicy="no-referrer"
+                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04] ${
+                          cat.imageUrl.includes('Premium_VELTE_Kilimanjaro_Jersey')
+                            ? 'object-[50%_38%]'
+                            : cat.imageUrl.includes('image_86b3e0f7')
+                              ? 'object-[50%_28%]'
+                              : 'object-center'
+                        }`}
+                      />
+                    )}
                   </a>
                   {isAdmin && (
                     <label

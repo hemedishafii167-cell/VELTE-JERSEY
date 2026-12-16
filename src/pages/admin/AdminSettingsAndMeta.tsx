@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Edit3, Image as ImageIcon, Upload } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { uploadAdminImage } from '../../lib/uploadImage.ts';
+import { ProductImage } from '../../components/ProductImage.tsx';
 import type { CategoryDTO, CustomerSummaryDTO, StoreSettingsDTO } from '../../types/velte.ts';
 
 interface CategoriesPanelProps {
@@ -256,17 +257,27 @@ export const AdminCategoriesPanel: React.FC<CategoriesPanelProps> = ({
               <div className="flex items-center gap-4">
                 <div className="w-24 aspect-[4/3] rounded bg-[#F7F6F2] border border-[#101010]/10 overflow-hidden shrink-0 flex items-center justify-center">
                   {cat.imageUrl ? (
-                    <img
-                      src={cat.imageUrl}
-                      alt={cat.name}
-                      className={`w-full h-full object-cover ${
-                        cat.imageUrl.includes('Premium_VELTE_Kilimanjaro_Jersey')
-                          ? 'object-[50%_38%]'
-                          : cat.imageUrl.includes('image_86b3e0f7')
-                            ? 'object-[50%_28%]'
-                            : 'object-center'
-                      }`}
-                    />
+                    cat.imageUrl.startsWith('/uploads/') ? (
+                      <ProductImage
+                        src={cat.imageUrl}
+                        alt={cat.name}
+                        fallbackTitle={cat.name}
+                        aspectClassName="aspect-[4/3]"
+                        sizes="96px"
+                      />
+                    ) : (
+                      <img
+                        src={cat.imageUrl}
+                        alt={cat.name}
+                        className={`w-full h-full object-cover ${
+                          cat.imageUrl.includes('Premium_VELTE_Kilimanjaro_Jersey')
+                            ? 'object-[50%_38%]'
+                            : cat.imageUrl.includes('image_86b3e0f7')
+                              ? 'object-[50%_28%]'
+                              : 'object-center'
+                        }`}
+                      />
+                    )
                   ) : (
                     <ImageIcon className="w-5 h-5 text-[#101010]/30" />
                   )}

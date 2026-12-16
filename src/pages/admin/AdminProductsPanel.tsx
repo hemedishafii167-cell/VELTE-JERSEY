@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Archive, Edit3, Plus, Trash2, Upload } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
+import { uploadAdminImage } from '../../lib/uploadImage.ts';
+import { ProductImage } from '../../components/ProductImage.tsx';
 import type { CategoryDTO, ProductDTO } from '../../types/velte.ts';
 
 interface AdminProductsPanelProps {
@@ -124,25 +126,14 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     setFeedback(null);
 
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Failed to read file'));
-        reader.readAsDataURL(file);
+      const imageUrl = await uploadAdminImage(file);
+      setForm((prev) => ({ ...prev, [field]: imageUrl }));
+      setFeedback({ type: 'success', text: 'Original product image uploaded.' });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to upload image.',
       });
-
-      const res = await authFetch('/api/admin/upload', {
-        method: 'POST',
-        body: JSON.stringify({ dataUrl }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({ type: 'error', text: data.error || 'Image upload failed.' });
-        return;
-      }
-      setForm((prev) => ({ ...prev, [field]: data.imageUrl }));
-    } catch {
-      setFeedback({ type: 'error', text: 'Failed to upload image.' });
     } finally {
       setUploadingField(null);
     }
@@ -396,8 +387,17 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                   { key: 'sideImage', label: 'Side View Image' },
                 ] as const
               ).map(({ key, label }) => (
-                <div key={key} className="space-y-1.5">
+                <div key={key} className="space-y-2">
                   <label className="block text-xs font-medium">{label}</label>
+                  <div className="rounded border border-[#101010]/10 overflow-hidden">
+                    <ProductImage
+                      src={form[key]}
+                      alt={`${form.name || 'Product'} ${label}`}
+                      fallbackTitle={label}
+                      aspectClassName="aspect-[4/5]"
+                      sizes="240px"
+                    />
+                  </div>
                   <input
                     type="text"
                     value={form[key]}
@@ -412,9 +412,10 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
                       className="sr-only"
-                      onChange={(e) =>
-                        void handleImageUpload(key, e.target.files?.[0] ?? null)
-                      }
+                      onChange={(e) => {
+                        void handleImageUpload(key, e.target.files?.[0] ?? null);
+                        e.currentTarget.value = '';
+                      }}
                     />
                   </label>
                 </div>
@@ -541,10 +542,26 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
               products.map((p) => (
                 <tr key={p.id} className="hover:bg-[#F7F6F2]/50">
                   <td className="py-3 px-4">
-                    <div className="font-semibold text-[#101010]">{p.name}</div>
-                    <div className="text-[#101010]/55">
-                      {p.categoryName}
-                      {p.isDemo ? ' · Demo' : ''}
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 shrink-0 rounded overflow-hidden border border-[#101010]/10">
+                        <ProductImage
+                          src={
+                            p.images.find((i) => i.viewType === 'front')?.imageUrl ||
+                            p.images[0]?.imageUrl
+                          }
+                          alt={p.name}
+                          fallbackTitle={p.name}
+                          aspectClassName="aspect-square"
+                          sizes="48px"
+                        />
+                      </div>
+                      <div>
+                        <div className="font-semibold text-[#101010]">{p.name}</div>
+                        <div className="text-[#101010]/55">
+                          {p.categoryName}
+                          {p.isDemo ? ' · Demo' : ''}
+                        </div>
+                      </div>
                     </div>
                   </td>
                   <td className="py-3 px-4 font-mono">{p.sku}</td>

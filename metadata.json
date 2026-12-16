@@ -1,0 +1,6 @@
+{
+  "name": "VELTE — Sportswear & Football Culture",
+  "description": "VELTE — Wear Your Identity. Premium Tanzanian sportswear, football jerseys, streetwear, and performance running apparel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

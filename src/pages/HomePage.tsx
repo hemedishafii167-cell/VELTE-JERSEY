@@ -169,7 +169,7 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* C. Campaign Banners & Featured Collections */}
+      {/* C. Featured Collections */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-12">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-2">
@@ -188,43 +188,6 @@ export const HomePage: React.FC = () => {
             <span>View Full Catalogue</span>
             <ArrowRight className="w-4 h-4" />
           </button>
-        </div>
-
-        {/* Dual Campaign Banners */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <a
-            href="/collections/tanzania"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('/collections/tanzania');
-            }}
-            aria-label="The VELTE Collection — Style Has No Boundaries, Explore Women's"
-            className="group block aspect-video rounded-lg overflow-hidden border border-[#101010]/15 bg-[#101010] transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-lg"
-          >
-            <img
-              src="/assets/aistudio/velte_womens_collection_banner_e305fa34.png"
-              alt="The VELTE Collection — Style Has No Boundaries"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.015]"
-            />
-          </a>
-
-          <a
-            href="/collections/football"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('/collections/football');
-            }}
-            aria-label="The VELTE Collection — Represent Your Colors, Explore Men's"
-            className="group block aspect-video rounded-lg overflow-hidden border border-[#101010]/15 bg-[#101010] transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-lg"
-          >
-            <img
-              src="/assets/aistudio/velte_mens_collection_banner_a9b2d2d6.png"
-              alt="The VELTE Collection — Represent Your Colors"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.015]"
-            />
-          </a>
         </div>
 
         {isAdmin && categoryUploadFeedback && (

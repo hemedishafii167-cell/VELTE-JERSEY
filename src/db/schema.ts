@@ -1,9 +1,11 @@
 import { relations } from 'drizzle-orm';
 import {
   boolean,
+  index,
   integer,
   numeric,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uuid,
@@ -52,6 +54,24 @@ export const products = pgTable('products', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
+
+export const productCategoryAssignments = pgTable(
+  'product_category_assignments',
+  {
+    productId: uuid('product_id')
+      .references(() => products.id, { onDelete: 'cascade' })
+      .notNull(),
+    categoryId: uuid('category_id')
+      .references(() => categories.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.productId, table.categoryId] }),
+    index('idx_pca_category_id').on(table.categoryId),
+    index('idx_pca_product_id').on(table.productId),
+  ]
+);
 
 export const skuSequences = pgTable('sku_sequences', {
   categoryCode: text('category_code').primaryKey(),
@@ -183,6 +203,7 @@ export const contactInquiries = pgTable('contact_inquiries', {
 // Relations
 export const categoriesRelations = relations(categories, ({ many }) => ({
   products: many(products),
+  productAssignments: many(productCategoryAssignments),
 }));
 
 export const productsRelations = relations(products, ({ one, many }) => ({
@@ -190,9 +211,24 @@ export const productsRelations = relations(products, ({ one, many }) => ({
     fields: [products.categoryId],
     references: [categories.id],
   }),
+  categoryAssignments: many(productCategoryAssignments),
   images: many(productImages),
   variants: many(productVariants),
 }));
+
+export const productCategoryAssignmentsRelations = relations(
+  productCategoryAssignments,
+  ({ one }) => ({
+    product: one(products, {
+      fields: [productCategoryAssignments.productId],
+      references: [products.id],
+    }),
+    category: one(categories, {
+      fields: [productCategoryAssignments.categoryId],
+      references: [categories.id],
+    }),
+  })
+);
 
 export const productImagesRelations = relations(productImages, ({ one }) => ({
   product: one(products, {

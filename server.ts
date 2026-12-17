@@ -16,6 +16,7 @@ import {
   newsletterSubscribers,
   orderItems,
   orders,
+  productCategoryAssignments,
   productImages,
   products,
   productVariants,
@@ -155,6 +156,26 @@ async function fetchProductsWithDetails(options: { includeInactive?: boolean } =
     .where(inArray(productImages.productId, productIds))
     .orderBy(productImages.displayOrder);
 
+  let assignmentRows: { productId: string; categoryId: string }[] = [];
+  try {
+    assignmentRows = await db
+      .select({
+        productId: productCategoryAssignments.productId,
+        categoryId: productCategoryAssignments.categoryId,
+      })
+      .from(productCategoryAssignments)
+      .where(inArray(productCategoryAssignments.productId, productIds));
+  } catch {
+    assignmentRows = [];
+  }
+
+  const assignedCatIdsByProduct = new Map<string, Set<string>>();
+  for (const row of assignmentRows) {
+    const set = assignedCatIdsByProduct.get(row.productId) ?? new Set<string>();
+    set.add(row.categoryId);
+    assignedCatIdsByProduct.set(row.productId, set);
+  }
+
   const variantRows = await db
     .select({
       id: productVariants.id,
@@ -200,7 +221,35 @@ async function fetchProductsWithDetails(options: { includeInactive?: boolean } =
   }
 
   return productRows.map((p) => {
-    const cat = categoryMap.get(p.categoryId);
+    const primaryCat = categoryMap.get(p.categoryId);
+    const assignedSet = new Set<string>(assignedCatIdsByProduct.get(p.id) ?? []);
+    assignedSet.add(p.categoryId);
+
+    const assignedCategories: ProductDTO['categories'] = [];
+    if (primaryCat) {
+      assignedCategories.push({
+        id: primaryCat.id,
+        name: primaryCat.name,
+        slug: primaryCat.slug,
+        isPrimary: true,
+      });
+    }
+    for (const c of categoryList) {
+      if (c.id !== p.categoryId && assignedSet.has(c.id)) {
+        assignedCategories.push({
+          id: c.id,
+          name: c.name,
+          slug: c.slug,
+          isPrimary: false,
+        });
+      }
+    }
+
+    const categoryIds = assignedCategories.map((c) => c.id);
+    if (!categoryIds.includes(p.categoryId)) {
+      categoryIds.unshift(p.categoryId);
+    }
+
     const pVariants = (variantsByProduct.get(p.id) ?? []).sort(
       (a, b) => sizeOrder.indexOf(a.size) - sizeOrder.indexOf(b.size)
     );
@@ -209,8 +258,11 @@ async function fetchProductsWithDetails(options: { includeInactive?: boolean } =
     return {
       id: p.id,
       categoryId: p.categoryId,
-      categoryName: cat?.name ?? 'Collection',
-      categorySlug: cat?.slug ?? '',
+      primaryCategoryId: p.categoryId,
+      categoryName: primaryCat?.name ?? 'Collection',
+      categorySlug: primaryCat?.slug ?? '',
+      categoryIds,
+      categories: assignedCategories,
       name: p.name,
       slug: p.slug,
       sku: p.sku,
@@ -311,7 +363,11 @@ app.get('/api/products/:slug', async (req, res) => {
     }
 
     const related = allProducts
-      .filter((p) => p.id !== product.id && p.categoryId === product.categoryId)
+      .filter(
+        (p) =>
+          p.id !== product.id &&
+          p.categoryIds.some((cid) => product.categoryIds.includes(cid))
+      )
       .slice(0, 3);
 
     res.json({ product, related });
@@ -985,7 +1041,20 @@ app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
     await ensureInitialData();
     const body = req.body ?? {};
     const name = typeof body.name === 'string' ? body.name.trim() : '';
-    const categoryId = typeof body.categoryId === 'string' ? body.categoryId.trim() : '';
+    const rawPrimary =
+      typeof body.primaryCategoryId === 'string' && body.primaryCategoryId.trim()
+        ? body.primaryCategoryId.trim()
+        : typeof body.categoryId === 'string'
+          ? body.categoryId.trim()
+          : '';
+    const rawExtraIds: string[] = Array.isArray(body.categoryIds)
+      ? body.categoryIds.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim())
+      : Array.isArray(body.additionalCategoryIds)
+        ? body.additionalCategoryIds.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim())
+        : [];
+    const requestedCategoryIds = Array.from(new Set([rawPrimary, ...rawExtraIds].filter(Boolean)));
+    const primaryCategoryId = rawPrimary || requestedCategoryIds[0] || '';
+
     const description = cleanOptionalText(typeof body.description === 'string' ? body.description : '');
     const fabricDetails = cleanOptionalText(
       typeof body.fabricDetails === 'string' ? body.fabricDetails : ''
@@ -995,7 +1064,8 @@ app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
 
     if (
       !name ||
-      !categoryId ||
+      !primaryCategoryId ||
+      requestedCategoryIds.length === 0 ||
       !Number.isFinite(parsedTzs) ||
       !Number.isFinite(parsedUsd) ||
       parsedTzs < 0 ||
@@ -1003,20 +1073,29 @@ app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
       (parsedTzs <= 0 && parsedUsd <= 0)
     ) {
       res.status(400).json({
-        error: 'Please enter product name, category, and a valid positive TZS or USD price.',
+        error: 'Please enter product name, at least one category, and a valid positive TZS or USD price.',
       });
       return;
     }
 
     const createdId = await db.transaction(async (tx) => {
-      const { sku: generatedSku } = await generateNextSkuForCategory(tx, categoryId, true);
+      const validCategories = await tx
+        .select({ id: categories.id })
+        .from(categories)
+        .where(inArray(categories.id, requestedCategoryIds));
+      if (validCategories.length !== requestedCategoryIds.length) {
+        throw new Error('CATEGORY_NOT_FOUND');
+      }
+
+      // SKU is determined strictly by the Primary Category
+      const { sku: generatedSku } = await generateNextSkuForCategory(tx, primaryCategoryId, true);
       const baseSlug = slugify(name) || slugify(generatedSku);
       const slug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
 
       const [inserted] = await tx
         .insert(products)
         .values({
-          categoryId,
+          categoryId: primaryCategoryId,
           name,
           slug,
           sku: generatedSku,
@@ -1031,6 +1110,16 @@ app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
           isDemo: Boolean(body.isDemo),
         })
         .returning();
+
+      await tx
+        .insert(productCategoryAssignments)
+        .values(
+          requestedCategoryIds.map((catId) => ({
+            productId: inserted.id,
+            categoryId: catId,
+          }))
+        )
+        .onConflictDoNothing();
 
       const imgs = Array.isArray(body.images) ? body.images : [];
       const cleanImgs = imgs.filter(
@@ -1080,7 +1169,7 @@ app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
   } catch (error) {
     const msg = error instanceof Error ? error.message : '';
     if (msg === 'CATEGORY_NOT_FOUND') {
-      res.status(400).json({ error: 'Selected category was not found.' });
+      res.status(400).json({ error: 'One or more selected categories were not found.' });
       return;
     }
     console.error('Create product failed:', error);
@@ -1104,14 +1193,62 @@ app.patch('/api/admin/products/:id', requireAuth, requireAdmin, async (req, res)
     }
 
     const current = existing[0];
-    const nextCategoryId = typeof body.categoryId === 'string' && body.categoryId.trim() ? body.categoryId.trim() : current.categoryId;
+    const primaryProvided =
+      (typeof body.primaryCategoryId === 'string' && body.primaryCategoryId.trim()) ||
+      (typeof body.categoryId === 'string' && body.categoryId.trim()) ||
+      '';
+    const nextCategoryId = primaryProvided || current.categoryId;
+    const hasCategoryListInBody = Array.isArray(body.categoryIds) || Array.isArray(body.additionalCategoryIds);
+    const shouldUpdateCategories = Boolean(primaryProvided) || hasCategoryListInBody;
     const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : current.name;
 
     await db.transaction(async (tx) => {
-      // Preserve existing SKU; only generate one if legacy row has an empty SKU
+      // Preserve existing SKU permanently across primary & additional category changes
       const preservedSku = current.sku?.trim()
         ? current.sku.trim()
         : (await generateNextSkuForCategory(tx, nextCategoryId, true)).sku;
+
+      if (shouldUpdateCategories) {
+        let targetIds: string[];
+        if (hasCategoryListInBody) {
+          const submitted = Array.isArray(body.categoryIds)
+            ? body.categoryIds
+            : body.additionalCategoryIds;
+          const cleanIds: string[] = (submitted as unknown[])
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim());
+          targetIds = Array.from(new Set([nextCategoryId, ...cleanIds]));
+        } else {
+          const existingAssignments = await tx
+            .select({ categoryId: productCategoryAssignments.categoryId })
+            .from(productCategoryAssignments)
+            .where(eq(productCategoryAssignments.productId, productId));
+          targetIds = Array.from(
+            new Set([nextCategoryId, ...existingAssignments.map((r) => r.categoryId)])
+          );
+        }
+
+        const validCategories = await tx
+          .select({ id: categories.id })
+          .from(categories)
+          .where(inArray(categories.id, targetIds));
+        if (validCategories.length !== targetIds.length) {
+          throw new Error('CATEGORY_NOT_FOUND');
+        }
+
+        await tx
+          .delete(productCategoryAssignments)
+          .where(eq(productCategoryAssignments.productId, productId));
+        await tx
+          .insert(productCategoryAssignments)
+          .values(
+            targetIds.map((catId) => ({
+              productId,
+              categoryId: catId,
+            }))
+          )
+          .onConflictDoNothing();
+      }
 
       const nextTzs =
         body.priceTzs !== undefined && body.priceTzs !== '' && body.priceTzs !== null

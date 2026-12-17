@@ -42,8 +42,29 @@ export async function ensureInitialData(): Promise<void> {
             updated_at timestamp NOT NULL DEFAULT now()
           )`
         );
+        await db.execute(
+          sql`CREATE TABLE IF NOT EXISTS product_category_assignments (
+            product_id uuid NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            category_id uuid NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            created_at timestamp NOT NULL DEFAULT now(),
+            PRIMARY KEY (product_id, category_id)
+          )`
+        );
+        await db.execute(
+          sql`CREATE INDEX IF NOT EXISTS idx_pca_category_id ON product_category_assignments (category_id)`
+        );
       } catch {
         // Non-owner runtime DB roles apply schema updates via drizzle-kit push
+      }
+
+      try {
+        await db.execute(
+          sql`INSERT INTO product_category_assignments (product_id, category_id)
+              SELECT id, category_id FROM products
+              ON CONFLICT (product_id, category_id) DO NOTHING`
+        );
+      } catch {
+        // Ignore if table not yet pushed
       }
 
       const existingCategories = await db

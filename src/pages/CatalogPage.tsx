@@ -46,9 +46,20 @@ const COLLECTION_META: Record<
 const ALL_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
 
 export const CatalogPage: React.FC<CatalogPageProps> = ({ lockedCategorySlug }) => {
-  const { products, categories, currency, loading } = useStore();
+  const { products, categories, currency, loading, route } = useStore();
+  const queryCategorySlug = useMemo(() => {
+    const queryIdx = route.indexOf('?');
+    if (queryIdx !== -1) {
+      return new URLSearchParams(route.slice(queryIdx)).get('category') || '';
+    }
+    if (typeof window !== 'undefined' && window.location.search) {
+      return new URLSearchParams(window.location.search).get('category') || '';
+    }
+    return '';
+  }, [route]);
+
   const [selectedCategory, setSelectedCategory] = useState<string>(
-    lockedCategorySlug || 'all'
+    lockedCategorySlug || queryCategorySlug || 'all'
   );
   const [selectedSize, setSelectedSize] = useState<string>('ALL');
   const [priceBracket, setPriceBracket] = useState<string>('ALL');
@@ -57,15 +68,39 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({ lockedCategorySlug }) 
     'featured'
   );
 
+  React.useEffect(() => {
+    if (!lockedCategorySlug) {
+      setSelectedCategory(queryCategorySlug || 'all');
+    }
+  }, [lockedCategorySlug, queryCategorySlug]);
+
   const activeCategorySlug = lockedCategorySlug || selectedCategory;
-  const headerMeta = COLLECTION_META[activeCategorySlug] || COLLECTION_META.all;
+  const activeCategoryObj = categories.find((c) => c.slug === activeCategorySlug);
+  const headerMeta = COLLECTION_META[activeCategorySlug] || (activeCategoryObj
+    ? {
+        kicker: 'VELTE Collection',
+        title: activeCategoryObj.name,
+        subtitle:
+          activeCategoryObj.description ||
+          `Explore authentic ${activeCategoryObj.name} apparel crafted with VELTE precision.`,
+      }
+    : COLLECTION_META.all);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
     const list = products.filter((p) => {
-      if (activeCategorySlug !== 'all' && p.categorySlug !== activeCategorySlug) {
-        return false;
+      if (activeCategorySlug !== 'all') {
+        const matchesAssignedCategory =
+          (Array.isArray(p.categories) &&
+            p.categories.some((c) => c.slug === activeCategorySlug)) ||
+          p.categorySlug === activeCategorySlug ||
+          (activeCategoryObj &&
+            Array.isArray(p.categoryIds) &&
+            p.categoryIds.includes(activeCategoryObj.id));
+        if (!matchesAssignedCategory) {
+          return false;
+        }
       }
 
       if (selectedSize !== 'ALL') {
@@ -87,17 +122,23 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({ lockedCategorySlug }) 
       }
 
       if (q) {
+        const matchesCategoryName =
+          Array.isArray(p.categories) &&
+          p.categories.some((c) => c.name.toLowerCase().includes(q));
         const matches =
           p.name.toLowerCase().includes(q) ||
           p.sku.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q);
+          p.description.toLowerCase().includes(q) ||
+          matchesCategoryName;
         if (!matches) return false;
       }
 
       return true;
     });
 
-    return [...list].sort((a, b) => {
+    const uniqueById = Array.from(new Map(list.map((item) => [item.id, item])).values());
+
+    return uniqueById.sort((a, b) => {
       const priceA = currency === 'TZS' ? a.priceTzs : a.priceUsd;
       const priceB = currency === 'TZS' ? b.priceTzs : b.priceUsd;
       if (sortBy === 'price-asc') return priceA - priceB;
@@ -110,6 +151,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({ lockedCategorySlug }) 
   }, [
     products,
     activeCategorySlug,
+    activeCategoryObj,
     selectedSize,
     priceBracket,
     currency,

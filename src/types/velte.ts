@@ -40,11 +40,21 @@ export interface ProductVariantDTO {
   lowStockThreshold: number;
 }
 
+export interface ProductCategoryAssignmentDTO {
+  id: string;
+  name: string;
+  slug: string;
+  isPrimary: boolean;
+}
+
 export interface ProductDTO {
   id: string;
   categoryId: string;
+  primaryCategoryId?: string;
   categoryName?: string;
   categorySlug?: string;
+  categoryIds: string[];
+  categories: ProductCategoryAssignmentDTO[];
   name: string;
   slug: string;
   sku: string;

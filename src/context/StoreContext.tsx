@@ -64,10 +64,11 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 
 function getInitialRoute(): string {
   if (typeof window === 'undefined') return '/';
-  return window.location.pathname || '/';
+  return (window.location.pathname || '/') + (window.location.search || '');
 }
 
-function getPageSeo(path: string, products: ProductDTO[]): { title: string; description: string } {
+function getPageSeo(rawRoute: string, products: ProductDTO[]): { title: string; description: string } {
+  const path = rawRoute.split('?')[0];
   if (path === '/' || path === '') {
     return {
       title: 'VELTE — Wear Your Identity | Premium Sportswear & Football Jerseys',
@@ -255,7 +256,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(window.location.pathname || '/');
+      setRoute((window.location.pathname || '/') + (window.location.search || ''));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -270,7 +271,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const navigate = useCallback((path: string) => {
     const clean = path.startsWith('/') ? path : `/${path}`;
-    if (window.location.pathname !== clean) {
+    const current = (window.location.pathname || '/') + (window.location.search || '');
+    if (current !== clean) {
       window.history.pushState({}, '', clean);
     }
     setRoute(clean);

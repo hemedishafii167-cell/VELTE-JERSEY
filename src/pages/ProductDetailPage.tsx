@@ -125,13 +125,30 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
   const cleanDescription = cleanOptionalText(product.description);
   const cleanFabricDetails = cleanOptionalText(product.fabricDetails);
 
+  const assignedCategoriesLabel =
+    Array.isArray(product.categories) && product.categories.length > 0
+      ? product.categories.map((c) => c.name).join(' / ')
+      : product.categoryName || '';
+
   const metaParts: { text: string; mono?: boolean; accent?: boolean }[] = [];
-  if (product.categoryName) metaParts.push({ text: product.categoryName });
+  if (assignedCategoriesLabel) metaParts.push({ text: assignedCategoriesLabel });
   if (product.sku) metaParts.push({ text: product.sku, mono: true });
   if (product.isDemo) metaParts.push({ text: 'Demo Catalogue', accent: true });
 
+  const productCatIds =
+    Array.isArray(product.categoryIds) && product.categoryIds.length > 0
+      ? product.categoryIds
+      : [product.categoryId];
+
   const relatedProducts = products
-    .filter((p) => p.id !== product.id && p.categoryId === product.categoryId)
+    .filter((p) => {
+      if (p.id === product.id) return false;
+      const otherIds =
+        Array.isArray(p.categoryIds) && p.categoryIds.length > 0
+          ? p.categoryIds
+          : [p.categoryId];
+      return otherIds.some((cid) => productCatIds.includes(cid));
+    })
     .slice(0, 3);
 
   const handleAddToBag = () => {

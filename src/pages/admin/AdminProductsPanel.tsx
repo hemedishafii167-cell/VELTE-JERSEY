@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Archive, Edit3, Plus, Trash2, Upload } from 'lucide-react';
+import { Archive, Check, Edit3, Plus, Star, Trash2, Upload, X } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { uploadAdminImage } from '../../lib/uploadImage.ts';
 import { formatCategorySku, getCategorySkuCode } from '../../lib/sku.ts';
@@ -20,7 +20,8 @@ interface ProductFormState {
   id?: string;
   name: string;
   sku: string;
-  categoryId: string;
+  primaryCategoryId: string;
+  categoryIds: string[];
   description: string;
   fabricDetails: string;
   priceTzs: string;
@@ -43,10 +44,12 @@ function buildEmptyForm(categories: CategoryDTO[]): ProductFormState {
   for (const s of DEFAULT_SIZES) {
     sizes[s] = { active: s !== 'XS' && s !== 'XXL', quantity: s === 'XS' || s === 'XXL' ? 0 : 10 };
   }
+  const defaultPrimaryId = categories[0]?.id || '';
   return {
     name: '',
     sku: '',
-    categoryId: categories[0]?.id || '',
+    primaryCategoryId: defaultPrimaryId,
+    categoryIds: defaultPrimaryId ? [defaultPrimaryId] : [],
     description: '',
     fabricDetails: '',
     priceTzs: '',
@@ -79,11 +82,17 @@ function productToForm(p: ProductDTO): ProductFormState {
   const side = p.images.find((i) => i.viewType === 'side')?.imageUrl || '';
   const detailImg = p.images.find((i) => i.viewType === 'detail' || i.viewType === 'closeup');
 
+  const primaryId = p.primaryCategoryId || p.categoryId;
+  const assignedIds = Array.from(
+    new Set([primaryId, ...(Array.isArray(p.categoryIds) ? p.categoryIds : [])].filter(Boolean))
+  );
+
   return {
     id: p.id,
     name: p.name,
     sku: p.sku,
-    categoryId: p.categoryId,
+    primaryCategoryId: primaryId,
+    categoryIds: assignedIds,
     description: p.description,
     fabricDetails: p.fabricDetails,
     priceTzs: p.priceTzs > 0 ? String(p.priceTzs) : '',
@@ -117,14 +126,14 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     null
   );
 
-  // Fetch authoritative next-SKU preview from server when creating a product
+  // Fetch authoritative next-SKU preview strictly from Primary Category when creating
   useEffect(() => {
-    if (!formOpen || form.id || !form.categoryId) {
+    if (!formOpen || form.id || !form.primaryCategoryId) {
       return;
     }
 
     let cancelled = false;
-    const selectedCategory = categories.find((c) => c.id === form.categoryId);
+    const selectedCategory = categories.find((c) => c.id === form.primaryCategoryId);
     const code = getCategorySkuCode(selectedCategory);
     const localMax = products.reduce((max, p) => {
       const m = p.sku.trim().match(new RegExp(`^VLT-${code}-(\\d+)$`, 'i'));
@@ -135,7 +144,9 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     setNextSkuPreview(formatCategorySku(code, localMax + 1));
     setLoadingSkuPreview(true);
 
-    authFetch(`/api/admin/products/next-sku?categoryId=${encodeURIComponent(form.categoryId)}`)
+    authFetch(
+      `/api/admin/products/next-sku?categoryId=${encodeURIComponent(form.primaryCategoryId)}`
+    )
       .then(async (res) => {
         if (!res.ok) return;
         const data = (await res.json()) as { sku?: string };
@@ -153,7 +164,7 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [formOpen, form.id, form.categoryId, categories, products]);
+  }, [formOpen, form.id, form.primaryCategoryId, categories, products]);
 
   const openCreate = () => {
     setForm(buildEmptyForm(categories));
@@ -165,6 +176,79 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     setForm(productToForm(p));
     setFormOpen(true);
     setFeedback(null);
+  };
+
+  const toggleCategorySelection = (categoryId: string) => {
+    setForm((prev) => {
+      const isSelected = prev.categoryIds.includes(categoryId);
+      if (isSelected) {
+        const remaining = prev.categoryIds.filter((id) => id !== categoryId);
+        if (remaining.length === 0) {
+          return prev;
+        }
+        const nextPrimary =
+          prev.primaryCategoryId === categoryId ? remaining[0] : prev.primaryCategoryId;
+        return {
+          ...prev,
+          categoryIds: remaining,
+          primaryCategoryId: nextPrimary,
+        };
+      }
+
+      const nextSelected = [...prev.categoryIds, categoryId];
+      return {
+        ...prev,
+        categoryIds: nextSelected,
+        primaryCategoryId: prev.primaryCategoryId || categoryId,
+      };
+    });
+  };
+
+  const removeCategorySelection = (categoryId: string) => {
+    setForm((prev) => {
+      if (prev.categoryIds.length <= 1) return prev;
+      const remaining = prev.categoryIds.filter((id) => id !== categoryId);
+      const nextPrimary =
+        prev.primaryCategoryId === categoryId ? remaining[0] : prev.primaryCategoryId;
+      return {
+        ...prev,
+        categoryIds: remaining,
+        primaryCategoryId: nextPrimary,
+      };
+    });
+  };
+
+  const setPrimaryCategory = (categoryId: string) => {
+    setForm((prev) => {
+      const nextIds = prev.categoryIds.includes(categoryId)
+        ? prev.categoryIds
+        : [categoryId, ...prev.categoryIds];
+      return {
+        ...prev,
+        primaryCategoryId: categoryId,
+        categoryIds: nextIds,
+      };
+    });
+  };
+
+  const selectAllCategories = () => {
+    if (categories.length === 0) return;
+    setForm((prev) => ({
+      ...prev,
+      primaryCategoryId: prev.primaryCategoryId || categories[0].id,
+      categoryIds: categories.map((c) => c.id),
+    }));
+  };
+
+  const clearAdditionalCategories = () => {
+    setForm((prev) => {
+      const keep = prev.primaryCategoryId || prev.categoryIds[0] || categories[0]?.id || '';
+      return {
+        ...prev,
+        primaryCategoryId: keep,
+        categoryIds: keep ? [keep] : [],
+      };
+    });
   };
 
   const handleImageUpload = async (field: ImageFormField, file: File | null) => {
@@ -189,6 +273,14 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+
+    if (form.categoryIds.length === 0 || !form.primaryCategoryId) {
+      setFeedback({
+        type: 'error',
+        text: 'Please select at least one product category and designate a primary category.',
+      });
+      return;
+    }
 
     const parsedTzs = form.priceTzs.trim() === '' ? 0 : Number(form.priceTzs);
     const parsedUsd = form.priceUsd.trim() === '' ? 0 : Number(form.priceUsd);
@@ -242,7 +334,9 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
 
     const payload = {
       name: form.name.trim(),
-      categoryId: form.categoryId || categories[0]?.id,
+      categoryId: form.primaryCategoryId,
+      primaryCategoryId: form.primaryCategoryId,
+      categoryIds: Array.from(new Set([form.primaryCategoryId, ...form.categoryIds])),
       description: form.description.trim(),
       fabricDetails: form.fabricDetails.trim(),
       priceTzs: Math.round(parsedTzs),
@@ -315,6 +409,10 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     }
   };
 
+  const selectedCategoriesList = categories.filter((c) => form.categoryIds.includes(c.id));
+  const allCategoriesSelected =
+    categories.length > 0 && form.categoryIds.length === categories.length;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -323,8 +421,8 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
             Product &amp; Inventory Catalogue
           </h2>
           <p className="text-xs text-[#101010]/65">
-            Automatic category SKU generation, separate TZS/USD pricing, multi-view photos, and
-            per-size stock.
+            Multi-category collection assignment, primary category SKU generation, separate TZS/USD
+            pricing, multi-view photos, and per-size stock.
           </p>
         </div>
 
@@ -354,14 +452,15 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
       {formOpen && (
         <form
           onSubmit={handleSave}
-          className="bg-white border border-[#101010]/15 rounded-lg p-6 space-y-5"
+          className="bg-white border border-[#101010]/15 rounded-lg p-6 space-y-6"
         >
           <h3 className="font-display text-xl font-bold uppercase text-[#101010]">
             {form.id ? 'Edit Product' : 'Create New Product'}
           </h3>
 
+          {/* Product Name & Automatic SKU */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold mb-1">Product Name *</label>
               <input
                 type="text"
@@ -371,21 +470,6 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                 placeholder="e.g. Tanzania Matchday Home Jersey"
                 className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm"
               />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1">Category *</label>
-              <select
-                value={form.categoryId}
-                onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
-                className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm"
-              >
-                {categories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
-                  </option>
-                ))}
-              </select>
             </div>
 
             <div>
@@ -409,9 +493,184 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
               </div>
               <p className="text-[11px] text-[#101010]/55 mt-1">
                 {form.id
-                  ? 'Existing SKU is preserved across product updates.'
-                  : 'Assigned automatically per category when saved.'}
+                  ? 'Original SKU is permanently preserved even if categories change.'
+                  : 'Derived from Primary Category only; additional categories do not alter SKU.'}
               </p>
+            </div>
+          </div>
+
+          {/* Multi-Category Selection + Primary Category */}
+          <div className="space-y-4 p-4 sm:p-5 bg-[#F7F6F2]/70 border border-[#101010]/12 rounded-lg">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#101010]">
+                  PRODUCT CATEGORIES *
+                </p>
+                <p className="text-xs text-[#101010]/65 mt-0.5">
+                  Select all categories that apply to this product. Assign one Primary Category for
+                  main classification and SKU coding.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-mono font-semibold text-[#101010] bg-white px-2.5 py-1 rounded border border-[#101010]/12">
+                  {form.categoryIds.length} of {categories.length} selected
+                </span>
+                {categories.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={
+                      allCategoriesSelected ? clearAdditionalCategories : selectAllCategories
+                    }
+                    className="text-xs font-semibold text-[#101010] underline underline-offset-4 hover:text-[#9A7B16] cursor-pointer"
+                  >
+                    {allCategoriesSelected ? 'Keep Primary Only' : 'Select All'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Selected Categories & Primary Category Control */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div className="lg:col-span-8 space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#101010]/60">
+                  Assigned Categories
+                </p>
+                {selectedCategoriesList.length === 0 ? (
+                  <p className="text-xs text-red-700">
+                    Select at least one category below to assign this product.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {selectedCategoriesList.map((cat) => {
+                      const isPrimary = form.primaryCategoryId === cat.id;
+                      const canRemove = form.categoryIds.length > 1;
+                      return (
+                        <div
+                          key={cat.id}
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-xs border ${
+                            isPrimary
+                              ? 'bg-[#101010] text-white border-[#101010]'
+                              : 'bg-white text-[#101010] border-[#101010]/20'
+                          }`}
+                        >
+                          <span className="font-medium">{cat.name}</span>
+                          {isPrimary ? (
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                              Primary
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setPrimaryCategory(cat.id)}
+                              title={`Make ${cat.name} primary`}
+                              className="text-[10px] font-semibold uppercase tracking-wider text-[#9A7B16] hover:underline cursor-pointer"
+                            >
+                              Make Primary
+                            </button>
+                          )}
+                          {canRemove && (
+                            <button
+                              type="button"
+                              onClick={() => removeCategorySelection(cat.id)}
+                              aria-label={`Remove ${cat.name}`}
+                              className={`p-0.5 rounded transition-colors cursor-pointer ${
+                                isPrimary
+                                  ? 'text-white/75 hover:text-white'
+                                  : 'text-[#101010]/55 hover:text-red-700'
+                              }`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-4">
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#101010]/60 mb-1.5">
+                  Primary Category *
+                </label>
+                <select
+                  aria-label="Primary Category"
+                  value={form.primaryCategoryId}
+                  onChange={(e) => setPrimaryCategory(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-[#101010]/20 rounded text-xs font-semibold text-[#101010]"
+                >
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name} ({getCategorySkuCode(cat)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Checkbox Multi-Select List */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+              {categories.map((cat) => {
+                const isSelected = form.categoryIds.includes(cat.id);
+                const isPrimary = form.primaryCategoryId === cat.id;
+                const skuCode = getCategorySkuCode(cat);
+
+                return (
+                  <div
+                    key={cat.id}
+                    className={`rounded-md border p-3 transition-colors flex flex-col justify-between gap-2 ${
+                      isSelected
+                        ? isPrimary
+                          ? 'bg-white border-[#101010] ring-1 ring-[#101010]'
+                          : 'bg-white border-[#101010]/45'
+                        : 'bg-white/60 border-[#101010]/12 hover:border-[#101010]/30'
+                    }`}
+                  >
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleCategorySelection(cat.id)}
+                        className="mt-0.5 h-4 w-4 accent-[#101010] rounded cursor-pointer shrink-0"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-xs font-semibold text-[#101010] leading-snug">
+                          {cat.name}
+                        </span>
+                        <span className="block text-[11px] font-mono text-[#101010]/50">
+                          /{cat.slug} · {skuCode}
+                        </span>
+                      </span>
+                    </label>
+
+                    <div className="flex items-center justify-between pl-6 pt-1 border-t border-[#101010]/8 text-[11px]">
+                      {isPrimary ? (
+                        <span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[#9A7B16]">
+                          <Star className="w-3 h-3 fill-current" />
+                          <span>Primary Category</span>
+                        </span>
+                      ) : isSelected ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 text-emerald-800 font-medium">
+                            <Check className="w-3 h-3" />
+                            <span>Included</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPrimaryCategory(cat.id)}
+                            className="font-semibold text-[#101010] hover:text-[#9A7B16] underline underline-offset-2 cursor-pointer"
+                          >
+                            Set Primary
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[#101010]/45">Optional collection</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -429,9 +688,7 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">
-                USD Price (Optional)
-              </label>
+              <label className="block text-xs font-semibold mb-1">USD Price (Optional)</label>
               <input
                 type="number"
                 min="0"
@@ -658,74 +915,85 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                 </td>
               </tr>
             ) : (
-              products.map((p) => (
-                <tr key={p.id} className="hover:bg-[#F7F6F2]/50">
-                  <td className="py-3 px-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-11 shrink-0 rounded overflow-hidden border border-[#101010]/10">
-                        <ProductImage
-                          src={
-                            p.images.find((i) => i.viewType === 'front')?.imageUrl ||
-                            p.images[0]?.imageUrl
-                          }
-                          alt={p.name}
-                          fallbackTitle={p.name}
-                          aspectClassName="aspect-square"
-                          sizes="48px"
-                        />
-                      </div>
-                      <div>
-                        <div className="font-semibold text-[#101010]">{p.name}</div>
-                        <div className="text-[#101010]/55">
-                          {p.categoryName}
-                          {p.isDemo ? ' · Demo' : ''}
+              products.map((p) => {
+                const extraCats = (p.categories ?? []).filter((c) => !c.isPrimary);
+                return (
+                  <tr key={p.id} className="hover:bg-[#F7F6F2]/50">
+                    <td className="py-3 px-4">
+                      <div className="flex items-center gap-3">
+                        <div className="w-11 shrink-0 rounded overflow-hidden border border-[#101010]/10">
+                          <ProductImage
+                            src={
+                              p.images.find((i) => i.viewType === 'front')?.imageUrl ||
+                              p.images[0]?.imageUrl
+                            }
+                            alt={p.name}
+                            fallbackTitle={p.name}
+                            aspectClassName="aspect-square"
+                            sizes="48px"
+                          />
+                        </div>
+                        <div>
+                          <div className="font-semibold text-[#101010]">{p.name}</div>
+                          <div className="text-[#101010]/60">
+                            <span>{p.categoryName}</span>
+                            {extraCats.length > 0 && (
+                              <span className="text-[#101010]/45">
+                                {' '}
+                                · +{extraCats.map((c) => c.name).join(', ')}
+                              </span>
+                            )}
+                            {p.isDemo ? ' · Demo' : ''}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </td>
-                  <td className="py-3 px-4 font-mono">{p.sku}</td>
-                  <td className="py-3 px-4 font-mono tabular-nums">
-                    {p.priceTzs > 0 ? p.priceTzs.toLocaleString('en-US') : '—'}
-                  </td>
-                  <td className="py-3 px-4 font-mono tabular-nums">
-                    {p.priceUsd > 0 ? `$${p.priceUsd.toFixed(2)}` : '—'}
-                  </td>
-                  <td className="py-3 px-4 font-mono tabular-nums">{p.totalStock}</td>
-                  <td className="py-3 px-4">
-                    <span className={p.isActive ? 'text-emerald-800 font-medium' : 'text-[#101010]/50'}>
-                      {p.isActive ? 'Active' : 'Archived'}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEdit(p)}
-                        title="Edit"
-                        className="p-1.5 text-[#101010]/70 hover:text-[#101010] cursor-pointer"
+                    </td>
+                    <td className="py-3 px-4 font-mono">{p.sku}</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">
+                      {p.priceTzs > 0 ? p.priceTzs.toLocaleString('en-US') : '—'}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums">
+                      {p.priceUsd > 0 ? `$${p.priceUsd.toFixed(2)}` : '—'}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums">{p.totalStock}</td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={p.isActive ? 'text-emerald-800 font-medium' : 'text-[#101010]/50'}
                       >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleToggleArchive(p)}
-                        title={p.isActive ? 'Archive' : 'Restore'}
-                        className="p-1.5 text-[#101010]/70 hover:text-[#9A7B16] cursor-pointer"
-                      >
-                        <Archive className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(p)}
-                        title="Delete"
-                        className="p-1.5 text-[#101010]/70 hover:text-red-700 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
+                        {p.isActive ? 'Active' : 'Archived'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(p)}
+                          title="Edit"
+                          className="p-1.5 text-[#101010]/70 hover:text-[#101010] cursor-pointer"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleArchive(p)}
+                          title={p.isActive ? 'Archive' : 'Restore'}
+                          className="p-1.5 text-[#101010]/70 hover:text-[#9A7B16] cursor-pointer"
+                        >
+                          <Archive className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(p)}
+                          title="Delete"
+                          className="p-1.5 text-[#101010]/70 hover:text-red-700 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

@@ -14,42 +14,39 @@ import { AdminDashboardPage } from './pages/admin/AdminDashboardPage.tsx';
 const AppRouter: React.FC = () => {
   const { route, lastAddedNotice, navigate } = useStore();
 
+  const pathname = route.split('?')[0];
+
   const renderPage = () => {
-    if (route === '/' || route === '') {
+    if (pathname === '/' || pathname === '') {
       return <HomePage />;
     }
-    if (route === '/shop') {
+    if (pathname === '/shop') {
       return <CatalogPage />;
     }
-    if (route === '/collections/tanzania') {
-      return <CatalogPage lockedCategorySlug="tanzania" />;
+    if (pathname.startsWith('/collections/')) {
+      const slug = pathname.replace('/collections/', '').split('/')[0];
+      if (slug) {
+        return <CatalogPage lockedCategorySlug={slug} />;
+      }
+      return <CatalogPage />;
     }
-    if (route === '/collections/football') {
-      return <CatalogPage lockedCategorySlug="football" />;
-    }
-    if (route === '/collections/lifestyle') {
-      return <CatalogPage lockedCategorySlug="lifestyle" />;
-    }
-    if (route === '/collections/running') {
-      return <CatalogPage lockedCategorySlug="running" />;
-    }
-    if (route.startsWith('/product/')) {
-      const slug = route.replace('/product/', '').split('?')[0];
+    if (pathname.startsWith('/product/')) {
+      const slug = pathname.replace('/product/', '');
       return <ProductDetailPage slug={slug} />;
     }
-    if (route === '/cart') {
+    if (pathname === '/cart') {
       return <CartPage />;
     }
-    if (route === '/about') {
+    if (pathname === '/about') {
       return <AboutPage />;
     }
-    if (route === '/contact') {
+    if (pathname === '/contact') {
       return <ContactPage />;
     }
-    if (route === '/orders') {
+    if (pathname === '/orders') {
       return <OrderInfoPage />;
     }
-    if (route.startsWith('/admin')) {
+    if (pathname.startsWith('/admin')) {
       return <AdminDashboardPage />;
     }
     return <HomePage />;

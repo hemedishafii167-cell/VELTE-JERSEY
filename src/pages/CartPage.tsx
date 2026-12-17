@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
-import { formatMoney, formatSingleCurrency } from '../lib/format.ts';
+import { formatSingleCurrency } from '../lib/format.ts';
 import { ProductImage } from '../components/ProductImage.tsx';
 import type { OrderDTO } from '../types/velte.ts';
 
@@ -22,13 +22,32 @@ interface OrderReceiptState {
   whatsappUrl: string | null;
 }
 
+interface FieldErrors {
+  fullName?: string;
+  phone?: string;
+  deliveryLocation?: string;
+}
+
+function validatePhoneInput(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return 'Please enter your WhatsApp number.';
+  }
+  if (!/^[+\d\s()-]+$/.test(trimmed)) {
+    return 'Use digits, spaces, or + country code (e.g. +255 7XX XXX XXX).';
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 9 || digits.length > 15) {
+    return 'Enter a valid Tanzanian or international WhatsApp number (9–15 digits).';
+  }
+  return undefined;
+}
+
 export const CartPage: React.FC = () => {
   const {
     cart,
     products,
     currency,
-    setCurrency,
-    settings,
     cartSubtotalTzs,
     cartSubtotalUsd,
     updateCartQty,
@@ -42,32 +61,42 @@ export const CartPage: React.FC = () => {
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [deliveryLocation, setDeliveryLocation] = useState('');
-  const [notes, setNotes] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<OrderReceiptState | null>(null);
   const [copied, setCopied] = useState(false);
+  const [whatsappAttempted, setWhatsappAttempted] = useState(false);
 
   const activeSubtotal = currency === 'TZS' ? cartSubtotalTzs : cartSubtotalUsd;
+  const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  const validateForm = (): boolean => {
+    const nextErrors: FieldErrors = {};
+    if (fullName.trim().length < 2) {
+      nextErrors.fullName = 'Please enter your full name.';
+    }
+    const phoneErr = validatePhoneInput(phone);
+    if (phoneErr) {
+      nextErrors.phone = phoneErr;
+    }
+    if (deliveryLocation.trim().length < 2) {
+      nextErrors.deliveryLocation = 'Please enter your city or delivery area.';
+    }
+    setFieldErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
+  };
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (fullName.trim().length < 2) {
-      setErrorMsg('Please enter your full name.');
-      return;
-    }
-    if (phone.trim().length < 7) {
-      setErrorMsg('Please enter a valid phone / WhatsApp number.');
-      return;
-    }
-    if (deliveryLocation.trim().length < 3) {
-      setErrorMsg('Please enter your delivery location (city, area, or street).');
-      return;
-    }
     if (cart.length === 0) {
       setErrorMsg('Your shopping bag is empty.');
+      return;
+    }
+
+    if (!validateForm()) {
       return;
     }
 
@@ -81,7 +110,6 @@ export const CartPage: React.FC = () => {
           customerPhone: phone.trim(),
           deliveryLocation: deliveryLocation.trim(),
           currency,
-          notes: notes.trim(),
           items: cart.map((item) => ({
             variantId: item.variantId,
             quantity: item.quantity,
@@ -91,7 +119,9 @@ export const CartPage: React.FC = () => {
 
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(data.error || 'Could not record order. Please verify stock and try again.');
+        setErrorMsg(
+          data.error || 'Could not record order. Please verify stock and try again.'
+        );
         return;
       }
 
@@ -100,10 +130,11 @@ export const CartPage: React.FC = () => {
         whatsappConfigured: Boolean(data.whatsappConfigured),
         whatsappUrl: data.whatsappUrl || null,
       });
+      setWhatsappAttempted(false);
       clearCart();
       await refreshStorefront();
     } catch {
-      setErrorMsg('Network error while saving your order. Please try again.');
+      setErrorMsg('Network error while recording your order. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -116,113 +147,116 @@ export const CartPage: React.FC = () => {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2400);
     } catch {
-      // Fallback ignored if clipboard blocked
+      // Clipboard blocked in restricted browser contexts
     }
   };
 
-  // Order Recorded & WhatsApp Handoff Confirmation Screen
+  // Post-Submit Order Recorded & WhatsApp Handoff Screen
   if (receipt) {
     return (
       <div className="min-h-screen bg-[#F7F6F2] py-12 px-4 sm:px-6 lg:px-8">
-        <div className="max-w-3xl mx-auto bg-white border border-[#101010]/10 rounded-lg p-6 sm:p-10 space-y-8">
+        <div className="max-w-3xl mx-auto bg-white border border-[#111111]/10 rounded-lg p-6 sm:p-10 space-y-8">
           <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="w-6 h-6" />
+            <div className="w-11 h-11 rounded-full bg-[#F7F6F2] border border-[#D4AF37]/50 text-[#111111] flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-5 h-5 text-[#9A7B16]" />
             </div>
-            <div className="space-y-1">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#9A7B16]">
-                Order Recorded
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#9A7B16]">
+                Order Submitted · Pending WhatsApp Confirmation
               </p>
-              <h1 className="font-display text-3xl sm:text-4xl font-bold uppercase text-[#101010]">
-                Order {receipt.order.orderNumber}
+              <h1 className="font-display text-3xl sm:text-4xl font-bold uppercase text-[#111111]">
+                Reference {receipt.order.orderNumber}
               </h1>
-              <p className="text-sm text-[#101010]/70">
-                Your order has been saved in our system. Complete your WhatsApp confirmation
-                below so our Dar es Salaam dispatch team can confirm delivery.
+              <p className="text-sm text-[#111111]/70 leading-relaxed">
+                Your order details have been recorded. Send the prepared WhatsApp message below so
+                our team can personally confirm your order and delivery arrangements.
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 bg-[#F7F6F2] rounded-md text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 bg-[#F7F6F2] border border-[#111111]/8 rounded-md text-xs">
             <div>
-              <p className="text-[#101010]/55 uppercase font-semibold">Customer</p>
-              <p className="text-sm font-medium text-[#101010] mt-0.5">
+              <p className="text-[#111111]/55 uppercase font-semibold tracking-wider">Customer</p>
+              <p className="text-sm font-medium text-[#111111] mt-1">
                 {receipt.order.customerName}
               </p>
-              <p className="text-[#101010]/70 font-mono">{receipt.order.customerPhone}</p>
+              <p className="text-[#111111]/70 font-mono mt-0.5">{receipt.order.customerPhone}</p>
             </div>
             <div>
-              <p className="text-[#101010]/55 uppercase font-semibold">Delivery Location</p>
-              <p className="text-sm font-medium text-[#101010] mt-0.5">
+              <p className="text-[#111111]/55 uppercase font-semibold tracking-wider">
+                Delivery Location
+              </p>
+              <p className="text-sm font-medium text-[#111111] mt-1">
                 {receipt.order.deliveryLocation}
               </p>
             </div>
             <div>
-              <p className="text-[#101010]/55 uppercase font-semibold">Order Total</p>
-              <p className="text-sm font-mono font-semibold text-[#101010] mt-0.5 tabular-nums">
+              <p className="text-[#111111]/55 uppercase font-semibold tracking-wider">
+                Order Subtotal
+              </p>
+              <p className="text-sm font-mono font-semibold text-[#111111] mt-1 tabular-nums">
                 {formatSingleCurrency(receipt.order.totalAmount, receipt.order.currency)}
               </p>
+              <p className="text-[11px] text-[#111111]/60 mt-0.5">+ delivery to be confirmed</p>
             </div>
           </div>
 
-          {/* Formatted WhatsApp Message */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h2 className="font-sans text-xs font-semibold uppercase tracking-wider text-[#101010]">
-                Formatted WhatsApp Order Summary
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-sans text-xs font-semibold uppercase tracking-wider text-[#111111]">
+                WhatsApp Order Message
               </h2>
               <button
                 type="button"
                 onClick={handleCopyMessage}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#101010] hover:text-[#9A7B16] cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111111] hover:text-[#9A7B16] transition-colors cursor-pointer"
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied' : 'Copy Message'}</span>
               </button>
             </div>
-            <pre className="p-4 bg-[#101010] text-white/90 rounded-md font-mono text-xs whitespace-pre-wrap leading-relaxed overflow-x-auto">
+            <pre className="p-4 bg-[#111111] text-white/90 rounded-md font-mono text-xs whitespace-pre-wrap leading-relaxed overflow-x-auto">
               {receipt.order.whatsappMessage}
             </pre>
           </div>
 
-          {/* WhatsApp Handoff Actions */}
           {receipt.whatsappConfigured && receipt.whatsappUrl ? (
             <div className="space-y-3">
               <a
                 href={receipt.whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full min-h-[48px] px-6 py-3.5 bg-[#1EB53A] text-white hover:bg-[#16962e] transition-colors rounded-md font-sans text-xs font-bold uppercase tracking-[0.14em] inline-flex items-center justify-center gap-2.5"
+                onClick={() => setWhatsappAttempted(true)}
+                className="w-full min-h-[50px] px-6 py-3.5 bg-[#111111] text-white hover:bg-[#262626] transition-colors rounded-md font-sans text-xs font-bold uppercase tracking-[0.16em] inline-flex items-center justify-center gap-2.5"
               >
-                <MessageCircle className="w-4 h-4" />
+                <MessageCircle className="w-4 h-4 text-[#D4AF37]" />
                 <span>Open WhatsApp to Send Order</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
-              <p className="text-xs text-[#101010]/60 text-center">
-                If your browser or embedded view prevents opening WhatsApp automatically, click{' '}
-                <strong>Copy Message</strong> above and send it to our official WhatsApp line with
-                reference <span className="font-mono">{receipt.order.orderNumber}</span>.
+              <p className="text-xs text-[#111111]/65 text-center leading-relaxed">
+                {whatsappAttempted
+                  ? 'WhatsApp did not open automatically? Click Copy Message above and send it directly to our official WhatsApp line with your order reference.'
+                  : 'Your order is confirmed only after our team verifies stock and delivery details with you on WhatsApp.'}
               </p>
             </div>
           ) : (
-            <div className="p-4 bg-[#F7F6F2] border border-[#101010]/15 rounded-md text-xs text-[#101010]/80 space-y-1.5">
-              <p className="font-semibold text-[#101010]">
-                Business WhatsApp Number Not Yet Configured
+            <div className="p-4 bg-[#F7F6F2] border border-[#111111]/15 rounded-md text-xs text-[#111111]/80 space-y-1.5">
+              <p className="font-semibold text-[#111111]">
+                Official WhatsApp Number Not Configured
               </p>
               <p>
                 Your order <span className="font-mono font-semibold">{receipt.order.orderNumber}</span>{' '}
-                is saved in our database. An administrator can configure the store&apos;s official
-                WhatsApp number in <strong>Admin Dashboard → Store Settings</strong>. You can copy
-                the order summary above for your records.
+                has been recorded. Please copy the message above and share it with VELTE customer
+                support once the store WhatsApp number is configured in Admin Settings.
               </p>
             </div>
           )}
 
-          <div className="pt-4 border-t border-[#101010]/10 flex flex-wrap items-center justify-between gap-3">
+          <div className="pt-4 border-t border-[#111111]/10 flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
               onClick={() => navigate('/orders')}
-              className="text-xs font-semibold uppercase tracking-wider text-[#101010] hover:text-[#9A7B16] cursor-pointer"
+              className="text-xs font-semibold uppercase tracking-wider text-[#111111]/80 hover:text-[#9A7B16] transition-colors cursor-pointer"
             >
               View Order Information &amp; Tracking
             </button>
@@ -232,7 +266,7 @@ export const CartPage: React.FC = () => {
                 setReceipt(null);
                 navigate('/shop');
               }}
-              className="px-5 py-2.5 bg-[#101010] text-white rounded-md text-xs font-semibold uppercase tracking-wider cursor-pointer"
+              className="px-5 py-2.5 bg-[#111111] text-white hover:bg-[#262626] transition-colors rounded-md text-xs font-semibold uppercase tracking-wider cursor-pointer"
             >
               Continue Shopping
             </button>
@@ -243,344 +277,375 @@ export const CartPage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F6F2] py-10 sm:py-14">
+    <div className="min-h-screen bg-[#F7F6F2] py-8 sm:py-14">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-1.5">
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#9A7B16]">
-              Direct WhatsApp Ordering
-            </p>
-            <h1 className="font-display text-4xl sm:text-5xl font-bold uppercase tracking-tight text-[#101010]">
-              Shopping Bag
-            </h1>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/shop')}
-            className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#101010]/75 hover:text-[#101010] cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Continue Shopping</span>
-          </button>
-        </div>
-
         {/* Empty Cart State */}
         {cart.length === 0 ? (
-          <div className="bg-white border border-[#101010]/10 rounded-lg p-12 text-center space-y-5">
-            <div className="w-14 h-14 mx-auto rounded-full bg-[#F7F6F2] flex items-center justify-center text-[#101010]/50">
+          <div className="max-w-2xl mx-auto bg-white border border-[#111111]/10 rounded-lg px-6 py-16 sm:p-16 text-center space-y-6">
+            <div className="w-14 h-14 mx-auto rounded-full bg-[#F7F6F2] border border-[#111111]/10 flex items-center justify-center text-[#111111]/70">
               <ShoppingBag className="w-6 h-6" />
             </div>
-            <div className="space-y-1.5">
-              <h2 className="font-display text-2xl font-bold uppercase text-[#101010]">
-                Your Bag is Empty
-              </h2>
-              <p className="text-sm text-[#101010]/65 max-w-md mx-auto">
-                Explore the Tanzania Collection, Football Jerseys, Lifestyle, and Running lines
-                to add pieces to your bag.
+            <div className="space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#9A7B16]">
+                VELTE Checkout
+              </p>
+              <h1 className="font-display text-3xl sm:text-4xl font-bold uppercase tracking-tight text-[#111111]">
+                YOUR BAG IS EMPTY
+              </h1>
+              <p className="text-sm text-[#111111]/65 max-w-md mx-auto">
+                Discover the latest VELTE sportswear collection.
               </p>
             </div>
             <button
               type="button"
               onClick={() => navigate('/shop')}
-              className="px-6 py-3 min-h-[44px] bg-[#101010] text-white hover:bg-[#D4AF37] hover:text-[#101010] transition-colors rounded-md text-xs font-bold uppercase tracking-[0.15em] cursor-pointer"
+              className="inline-flex items-center justify-center px-7 py-3.5 min-h-[48px] bg-[#111111] text-white hover:bg-[#262626] transition-colors rounded-md text-xs font-bold uppercase tracking-[0.16em] cursor-pointer"
             >
-              Explore Shop
+              EXPLORE COLLECTION
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Cart Items List */}
-            <div className="lg:col-span-7 space-y-4">
-              {cart.map((item) => {
-                const fullProduct = products.find((p) => p.id === item.productId);
-                const availableVariants =
-                  fullProduct?.variants.filter((v) => v.isActive && v.quantity > 0) ?? [];
-
-                return (
-                  <div
-                    key={item.variantId}
-                    className="bg-white border border-[#101010]/10 rounded-lg p-4 sm:p-5 flex flex-col sm:flex-row gap-4"
-                  >
-                    <a
-                      href={`/product/${item.slug}`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        navigate(`/product/${item.slug}`);
-                      }}
-                      className="w-full sm:w-28 rounded overflow-hidden shrink-0 block"
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+            {/* LEFT COLUMN — SHOPPING BAG */}
+            <section aria-labelledby="shopping-bag-heading" className="lg:col-span-7 space-y-5">
+              <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-[#111111]/10">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#9A7B16]">
+                    Your Selection
+                  </p>
+                  <div className="flex items-baseline gap-3">
+                    <h1
+                      id="shopping-bag-heading"
+                      className="font-display text-3xl sm:text-4xl font-bold uppercase tracking-tight text-[#111111]"
                     >
-                      <ProductImage
-                        src={item.imageUrl}
-                        alt={item.name}
-                        fallbackTitle={item.name}
-                        aspectClassName="aspect-square"
-                        sizes="120px"
-                      />
-                    </a>
-
-                    <div className="flex-1 flex flex-col justify-between gap-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <p className="text-[11px] font-mono text-[#101010]/55">
-                            {item.variantSku}
-                            {item.isDemo ? ' · Demo Catalogue' : ''}
-                          </p>
-                          <h2 className="font-sans text-base font-semibold text-[#101010]">
-                            <a
-                              href={`/product/${item.slug}`}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                navigate(`/product/${item.slug}`);
-                              }}
-                              className="hover:text-[#9A7B16]"
-                            >
-                              {item.name}
-                            </a>
-                          </h2>
-                          <p className="text-xs text-[#101010]/65 mt-0.5 font-mono tabular-nums">
-                            Unit: {formatMoney(item.priceTzs, item.priceUsd, currency)}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => removeFromCart(item.variantId)}
-                          aria-label={`Remove ${item.name}`}
-                          className="p-2 text-[#101010]/45 hover:text-red-700 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#101010]/8">
-                        <div className="flex items-center gap-3">
-                          {/* Size switcher */}
-                          <label className="text-xs text-[#101010]/65 flex items-center gap-1.5">
-                            <span>Size:</span>
-                            {availableVariants.length > 0 ? (
-                              <select
-                                value={item.variantId}
-                                onChange={(e) => {
-                                  const nextV = availableVariants.find(
-                                    (v) => v.id === e.target.value
-                                  );
-                                  if (nextV) updateCartSize(item.variantId, nextV);
-                                }}
-                                className="px-2 py-1 bg-[#F7F6F2] border border-[#101010]/15 rounded text-xs font-semibold text-[#101010]"
-                              >
-                                {availableVariants.map((v) => (
-                                  <option key={v.id} value={v.id}>
-                                    {v.size}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span className="font-semibold text-[#101010]">{item.size}</span>
-                            )}
-                          </label>
-
-                          {/* Quantity stepper */}
-                          <div className="inline-flex items-center border border-[#101010]/15 rounded bg-[#F7F6F2]">
-                            <button
-                              type="button"
-                              aria-label="Decrease item quantity"
-                              onClick={() => updateCartQty(item.variantId, item.quantity - 1)}
-                              className="w-8 h-8 flex items-center justify-center text-[#101010] cursor-pointer"
-                            >
-                              <Minus className="w-3.5 h-3.5" />
-                            </button>
-                            <span className="w-7 text-center font-mono text-xs font-semibold tabular-nums">
-                              {item.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label="Increase item quantity"
-                              disabled={item.quantity >= item.maxStock}
-                              onClick={() => updateCartQty(item.variantId, item.quantity + 1)}
-                              className="w-8 h-8 flex items-center justify-center text-[#101010] disabled:opacity-40 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <p className="font-mono text-sm font-semibold text-[#101010] tabular-nums">
-                          {formatMoney(
-                            item.priceTzs * item.quantity,
-                            item.priceUsd * item.quantity,
-                            currency
-                          )}
-                        </p>
-                      </div>
-                    </div>
+                      Shopping Bag
+                    </h1>
+                    <span className="text-xs font-medium text-[#111111]/60 tabular-nums">
+                      ({totalItems} {totalItems === 1 ? 'item' : 'items'})
+                    </span>
                   </div>
-                );
-              })}
-            </div>
+                </div>
 
-            {/* Inline WhatsApp Checkout Form */}
-            <aside className="lg:col-span-5 bg-white border border-[#101010]/10 rounded-lg p-6 sm:p-7 space-y-6 lg:sticky lg:top-24">
-              <div className="space-y-1">
-                <h2 className="font-display text-2xl font-bold uppercase tracking-tight text-[#101010]">
-                  WhatsApp Checkout
+                <button
+                  type="button"
+                  onClick={() => navigate('/shop')}
+                  className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#111111]/75 hover:text-[#111111] transition-colors cursor-pointer py-1"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Continue Shopping</span>
+                </button>
+              </div>
+
+              <div className="space-y-3.5">
+                {cart.map((item) => {
+                  const fullProduct = products.find((p) => p.id === item.productId);
+                  const categoryLabel =
+                    fullProduct?.categoryName || item.categoryName || 'VELTE Collection';
+                  const availableVariants =
+                    fullProduct?.variants.filter((v) => v.isActive && v.quantity > 0) ?? [];
+                  const unitPrice = currency === 'TZS' ? item.priceTzs : item.priceUsd;
+                  const lineTotal = unitPrice * item.quantity;
+
+                  return (
+                    <article
+                      key={item.variantId}
+                      className="bg-white border border-[#111111]/10 rounded-lg p-4 sm:p-5 flex gap-4 sm:gap-5 items-start transition-colors hover:border-[#111111]/20"
+                    >
+                      <a
+                        href={`/product/${item.slug}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigate(`/product/${item.slug}`);
+                        }}
+                        className="w-24 sm:w-28 rounded-md overflow-hidden shrink-0 block border border-[#111111]/8"
+                      >
+                        <ProductImage
+                          src={item.imageUrl}
+                          alt={item.name}
+                          fallbackTitle={item.name}
+                          aspectClassName="aspect-[4/5]"
+                          sizes="(max-width: 640px) 96px, 112px"
+                        />
+                      </a>
+
+                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-[#111111]/55 truncate">
+                              {categoryLabel}
+                            </p>
+                            <h2 className="font-sans text-sm sm:text-base font-semibold text-[#111111] leading-snug">
+                              <a
+                                href={`/product/${item.slug}`}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  navigate(`/product/${item.slug}`);
+                                }}
+                                className="hover:text-[#9A7B16] transition-colors"
+                              >
+                                {item.name}
+                              </a>
+                            </h2>
+                            <p className="text-xs text-[#111111]/65 font-mono tabular-nums">
+                              Unit: {formatSingleCurrency(unitPrice, currency)}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => removeFromCart(item.variantId)}
+                            aria-label={`Remove ${item.name} (${item.size})`}
+                            className="inline-flex items-center justify-center min-w-[40px] min-h-[40px] rounded-md text-[#111111]/45 hover:text-[#991B1B] hover:bg-[#F7F6F2] transition-colors cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#111111]/8">
+                          <div className="flex flex-wrap items-center gap-3">
+                            {/* Size Display / Selector */}
+                            <label className="text-xs text-[#111111]/65 flex items-center gap-1.5">
+                              <span>Size</span>
+                              {availableVariants.length > 0 ? (
+                                <select
+                                  aria-label={`Selected size for ${item.name}`}
+                                  value={item.variantId}
+                                  onChange={(e) => {
+                                    const nextV = availableVariants.find(
+                                      (v) => v.id === e.target.value
+                                    );
+                                    if (nextV) updateCartSize(item.variantId, nextV);
+                                  }}
+                                  className="px-2.5 py-1.5 min-h-[38px] bg-[#F7F6F2] border border-[#111111]/15 rounded text-xs font-semibold text-[#111111] focus:outline-none focus:border-[#111111]"
+                                >
+                                  {availableVariants.map((v) => (
+                                    <option key={v.id} value={v.id}>
+                                      {v.size}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="px-2.5 py-1 bg-[#F7F6F2] rounded text-xs font-semibold text-[#111111]">
+                                  {item.size}
+                                </span>
+                              )}
+                            </label>
+
+                            {/* Touch-Friendly Quantity Stepper */}
+                            <div
+                              role="group"
+                              aria-label={`Quantity controls for ${item.name}`}
+                              className="inline-flex items-center border border-[#111111]/15 rounded-md bg-[#F7F6F2]"
+                            >
+                              <button
+                                type="button"
+                                aria-label={`Decrease quantity of ${item.name}`}
+                                onClick={() => updateCartQty(item.variantId, item.quantity - 1)}
+                                className="w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center text-[#111111] hover:bg-white/70 transition-colors cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="w-8 text-center font-mono text-xs font-semibold text-[#111111] tabular-nums">
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Increase quantity of ${item.name}`}
+                                disabled={item.quantity >= item.maxStock}
+                                onClick={() => updateCartQty(item.variantId, item.quantity + 1)}
+                                className="w-10 h-10 sm:w-9 sm:h-9 flex items-center justify-center text-[#111111] hover:bg-white/70 transition-colors disabled:opacity-35 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <p className="font-mono text-sm sm:text-base font-semibold text-[#111111] tabular-nums">
+                            {formatSingleCurrency(lineTotal, currency)}
+                          </p>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('/shop')}
+                  className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#111111]/70 hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Continue Shopping</span>
+                </button>
+              </div>
+            </section>
+
+            {/* RIGHT COLUMN — ORDER CHECKOUT (Sticky on Desktop) */}
+            <aside
+              aria-labelledby="checkout-heading"
+              className="lg:col-span-5 bg-white border border-[#111111]/10 rounded-lg p-6 sm:p-7 space-y-6 lg:sticky lg:top-24 shadow-xs"
+            >
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#9A7B16]">
+                  Direct Checkout
+                </p>
+                <h2
+                  id="checkout-heading"
+                  className="font-display text-2xl sm:text-3xl font-bold uppercase tracking-tight text-[#111111]"
+                >
+                  Complete Your Order
                 </h2>
-                <p className="text-xs text-[#101010]/65">
-                  No online card payment required. Submit your delivery details to record your
-                  order and send it directly via WhatsApp.
+                <p className="text-xs text-[#111111]/65 leading-relaxed">
+                  Enter your name, WhatsApp number, and delivery area to send your order directly to
+                  VELTE.
                 </p>
               </div>
 
-              {/* Currency Selector inside checkout */}
-              <div className="flex items-center justify-between p-3 bg-[#F7F6F2] rounded-md">
-                <span className="text-xs font-semibold text-[#101010]">Order Currency</span>
-                <div className="flex items-center gap-1">
-                  {settings.tzsEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => setCurrency('TZS')}
-                      className={`px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
-                        currency === 'TZS'
-                          ? 'bg-[#101010] text-white'
-                          : 'text-[#101010]/70 hover:text-[#101010]'
-                      }`}
-                    >
-                      TZS
-                    </button>
-                  )}
-                  {settings.usdEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => setCurrency('USD')}
-                      className={`px-3 py-1 rounded text-xs font-semibold cursor-pointer ${
-                        currency === 'USD'
-                          ? 'bg-[#101010] text-white'
-                          : 'text-[#101010]/70 hover:text-[#101010]'
-                      }`}
-                    >
-                      USD
-                    </button>
-                  )}
+              {/* Order Financial Summary */}
+              <div className="space-y-2.5 py-4 border-y border-[#111111]/10 text-xs sm:text-sm">
+                <div className="flex items-center justify-between text-[#111111]/70">
+                  <span>
+                    Subtotal ({totalItems} {totalItems === 1 ? 'item' : 'items'})
+                  </span>
+                  <span className="font-mono tabular-nums text-[#111111]">
+                    {formatSingleCurrency(activeSubtotal, currency)}
+                  </span>
                 </div>
-              </div>
-
-              {/* Checkout Item Thumbnails */}
-              <div className="space-y-2.5 max-h-48 overflow-y-auto pr-1">
-                {cart.map((item) => (
-                  <div key={`checkout-${item.variantId}`} className="flex items-center gap-3 text-xs">
-                    <div className="w-12 shrink-0 rounded overflow-hidden border border-[#101010]/10">
-                      <ProductImage
-                        src={item.imageUrl}
-                        alt={item.name}
-                        fallbackTitle={item.name}
-                        aspectClassName="aspect-square"
-                        sizes="48px"
-                      />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium text-[#101010] truncate">{item.name}</p>
-                      <p className="text-[#101010]/60">
-                        Size {item.size} × {item.quantity}
-                      </p>
-                    </div>
-                    <span className="font-mono text-[#101010] tabular-nums shrink-0">
-                      {formatSingleCurrency(
-                        (currency === 'TZS' ? item.priceTzs : item.priceUsd) * item.quantity,
-                        currency
-                      )}
+                <div className="flex items-center justify-between text-[#111111]/70">
+                  <span>Delivery</span>
+                  <span className="font-medium text-[#111111]">To be confirmed</span>
+                </div>
+                <div className="flex items-center justify-between text-[#111111]/70">
+                  <span>Currency</span>
+                  <span className="font-mono text-xs font-semibold text-[#111111]">{currency}</span>
+                </div>
+                <div className="flex items-baseline justify-between gap-2 pt-2.5 border-t border-[#111111]/10 text-sm sm:text-base font-semibold text-[#111111]">
+                  <span>Total</span>
+                  <span className="font-mono tabular-nums text-right">
+                    {formatSingleCurrency(activeSubtotal, currency)}{' '}
+                    <span className="font-sans text-xs font-normal text-[#111111]/65">
+                      + delivery
                     </span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-2 py-3 border-y border-[#101010]/10 text-sm">
-                <div className="flex items-center justify-between text-[#101010]/75">
-                  <span>Items ({cart.reduce((s, i) => s + i.quantity, 0)})</span>
-                  <span className="font-mono tabular-nums">
-                    {formatSingleCurrency(activeSubtotal, currency)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between font-semibold text-[#101010] text-base pt-1">
-                  <span>Order Total</span>
-                  <span className="font-mono tabular-nums">
-                    {formatSingleCurrency(activeSubtotal, currency)}
                   </span>
                 </div>
               </div>
 
-              <form onSubmit={handleCheckout} className="space-y-4">
+              {/* Simplified 3-Field Customer Form */}
+              <form onSubmit={handleCheckout} noValidate className="space-y-4">
                 <div>
                   <label
                     htmlFor="checkout-name"
-                    className="block text-xs font-semibold text-[#101010] mb-1.5"
+                    className="block text-xs font-semibold text-[#111111] mb-1.5"
                   >
-                    Full Name *
+                    Full Name <span className="text-[#9A7B16]">*</span>
                   </label>
                   <input
                     id="checkout-name"
                     type="text"
                     required
+                    autoComplete="name"
                     value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Amina Hassan"
-                    className="w-full px-3.5 py-2.5 min-h-[44px] bg-[#F7F6F2] border border-[#101010]/15 rounded-md text-sm text-[#101010] focus:outline-none focus:border-[#101010]"
+                    onChange={(e) => {
+                      setFullName(e.target.value);
+                      if (fieldErrors.fullName) {
+                        setFieldErrors((prev) => ({ ...prev, fullName: undefined }));
+                      }
+                    }}
+                    placeholder="Enter your full name."
+                    aria-invalid={Boolean(fieldErrors.fullName)}
+                    aria-describedby={fieldErrors.fullName ? 'checkout-name-error' : undefined}
+                    className={`w-full px-3.5 py-2.5 min-h-[46px] bg-[#F7F6F2] border rounded-md text-sm text-[#111111] placeholder:text-[#111111]/40 focus:outline-none transition-colors ${
+                      fieldErrors.fullName
+                        ? 'border-[#991B1B] focus:border-[#991B1B]'
+                        : 'border-[#111111]/15 focus:border-[#111111]'
+                    }`}
                   />
+                  {fieldErrors.fullName && (
+                    <p id="checkout-name-error" className="mt-1 text-xs text-[#991B1B]">
+                      {fieldErrors.fullName}
+                    </p>
+                  )}
                 </div>
 
                 <div>
                   <label
                     htmlFor="checkout-phone"
-                    className="block text-xs font-semibold text-[#101010] mb-1.5"
+                    className="block text-xs font-semibold text-[#111111] mb-1.5"
                   >
-                    Phone / WhatsApp Number *
+                    WhatsApp Number <span className="text-[#9A7B16]">*</span>
                   </label>
                   <input
                     id="checkout-phone"
                     type="tel"
                     required
+                    autoComplete="tel"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="e.g. +255 7XX XXX XXX"
-                    className="w-full px-3.5 py-2.5 min-h-[44px] bg-[#F7F6F2] border border-[#101010]/15 rounded-md text-sm text-[#101010] focus:outline-none focus:border-[#101010]"
+                    onChange={(e) => {
+                      setPhone(e.target.value);
+                      if (fieldErrors.phone) {
+                        setFieldErrors((prev) => ({ ...prev, phone: undefined }));
+                      }
+                    }}
+                    placeholder="+255 7XX XXX XXX"
+                    aria-invalid={Boolean(fieldErrors.phone)}
+                    aria-describedby={fieldErrors.phone ? 'checkout-phone-error' : undefined}
+                    className={`w-full px-3.5 py-2.5 min-h-[46px] bg-[#F7F6F2] border rounded-md text-sm text-[#111111] placeholder:text-[#111111]/40 focus:outline-none transition-colors ${
+                      fieldErrors.phone
+                        ? 'border-[#991B1B] focus:border-[#991B1B]'
+                        : 'border-[#111111]/15 focus:border-[#111111]'
+                    }`}
                   />
+                  {fieldErrors.phone && (
+                    <p id="checkout-phone-error" className="mt-1 text-xs text-[#991B1B]">
+                      {fieldErrors.phone}
+                    </p>
+                  )}
                 </div>
 
                 <div>
                   <label
                     htmlFor="checkout-location"
-                    className="block text-xs font-semibold text-[#101010] mb-1.5"
+                    className="block text-xs font-semibold text-[#111111] mb-1.5"
                   >
-                    Delivery Location *
+                    Delivery Location <span className="text-[#9A7B16]">*</span>
                   </label>
                   <input
                     id="checkout-location"
                     type="text"
                     required
+                    autoComplete="address-level2"
                     value={deliveryLocation}
-                    onChange={(e) => setDeliveryLocation(e.target.value)}
-                    placeholder="City, district, and street / landmark"
-                    className="w-full px-3.5 py-2.5 min-h-[44px] bg-[#F7F6F2] border border-[#101010]/15 rounded-md text-sm text-[#101010] focus:outline-none focus:border-[#101010]"
+                    onChange={(e) => {
+                      setDeliveryLocation(e.target.value);
+                      if (fieldErrors.deliveryLocation) {
+                        setFieldErrors((prev) => ({ ...prev, deliveryLocation: undefined }));
+                      }
+                    }}
+                    placeholder="City / Area (e.g. Dar es Salaam, Mikocheni)."
+                    aria-invalid={Boolean(fieldErrors.deliveryLocation)}
+                    aria-describedby={
+                      fieldErrors.deliveryLocation ? 'checkout-location-error' : undefined
+                    }
+                    className={`w-full px-3.5 py-2.5 min-h-[46px] bg-[#F7F6F2] border rounded-md text-sm text-[#111111] placeholder:text-[#111111]/40 focus:outline-none transition-colors ${
+                      fieldErrors.deliveryLocation
+                        ? 'border-[#991B1B] focus:border-[#991B1B]'
+                        : 'border-[#111111]/15 focus:border-[#111111]'
+                    }`}
                   />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="checkout-notes"
-                    className="block text-xs font-semibold text-[#101010] mb-1.5"
-                  >
-                    Delivery Notes (Optional)
-                  </label>
-                  <textarea
-                    id="checkout-notes"
-                    rows={2}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Preferred delivery time or sizing note"
-                    className="w-full px-3.5 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded-md text-sm text-[#101010] focus:outline-none focus:border-[#101010]"
-                  />
+                  {fieldErrors.deliveryLocation && (
+                    <p id="checkout-location-error" className="mt-1 text-xs text-[#991B1B]">
+                      {fieldErrors.deliveryLocation}
+                    </p>
+                  )}
                 </div>
 
                 {errorMsg && (
-                  <p className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                  <p
+                    role="alert"
+                    className="text-xs font-medium text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-md px-3.5 py-2.5"
+                  >
                     {errorMsg}
                   </p>
                 )}
@@ -588,12 +653,37 @@ export const CartPage: React.FC = () => {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full min-h-[48px] px-6 py-3.5 bg-[#101010] text-white hover:bg-[#D4AF37] hover:text-[#101010] transition-colors rounded-md font-sans text-xs font-bold uppercase tracking-[0.15em] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  className="w-full min-h-[52px] px-6 py-3.5 bg-[#111111] text-white hover:bg-[#262626] transition-all duration-150 rounded-md font-sans text-xs font-bold uppercase tracking-[0.16em] inline-flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>{submitting ? 'Recording Order...' : 'ORDER VIA WHATSAPP'}</span>
+                  <MessageCircle className="w-4 h-4 text-[#D4AF37]" />
+                  <span>{submitting ? 'RECORDING ORDER...' : 'ORDER VIA WHATSAPP'}</span>
                 </button>
+
+                <p className="text-[11px] text-[#111111]/65 leading-relaxed text-center">
+                  No online card payment required. Submit your order and we&apos;ll contact you on
+                  WhatsApp to confirm delivery and payment arrangements.
+                </p>
               </form>
+
+              {/* Subtle Editorial Reassurance */}
+              <ul className="pt-4 border-t border-[#111111]/10 grid grid-cols-1 sm:grid-cols-2 gap-y-2 gap-x-4 text-[11px] text-[#111111]/70">
+                <li className="flex items-center gap-2">
+                  <Check className="w-3.5 h-3.5 text-[#9A7B16] shrink-0" />
+                  <span>Secure order processing</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="w-3.5 h-3.5 text-[#9A7B16] shrink-0" />
+                  <span>Personal WhatsApp order confirmation</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="w-3.5 h-3.5 text-[#9A7B16] shrink-0" />
+                  <span>Delivery arrangements confirmed directly</span>
+                </li>
+                <li className="flex items-center gap-2">
+                  <Check className="w-3.5 h-3.5 text-[#9A7B16] shrink-0" />
+                  <span>Premium VELTE sportswear</span>
+                </li>
+              </ul>
             </aside>
           </div>
         )}

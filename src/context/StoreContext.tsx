@@ -304,6 +304,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             variantId: variant.id,
             slug: product.slug,
             name: product.name,
+            categoryName: product.categoryName,
             sku: product.sku,
             variantSku: variant.variantSku,
             size: variant.size,

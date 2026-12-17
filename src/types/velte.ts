@@ -83,6 +83,7 @@ export interface CartItem {
   variantId: string;
   slug: string;
   name: string;
+  categoryName?: string;
   sku: string;
   variantSku: string;
   size: string;

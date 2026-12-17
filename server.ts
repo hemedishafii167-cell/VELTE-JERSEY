@@ -336,16 +336,19 @@ app.post('/api/orders', async (req, res) => {
     const selectedCurrency: CurrencyCode = currency === 'USD' ? 'USD' : 'TZS';
     const cleanNotes = typeof notes === 'string' ? notes.trim() : '';
 
+    const phoneDigits = cleanPhone.replace(/\D/g, '');
+    const phoneAllowedChars = /^[+\d\s()-]+$/.test(cleanPhone);
+
     if (cleanName.length < 2) {
       res.status(400).json({ error: 'Please enter your full name.' });
       return;
     }
-    if (cleanPhone.length < 7) {
-      res.status(400).json({ error: 'Please enter a valid phone / WhatsApp number.' });
+    if (!phoneAllowedChars || phoneDigits.length < 9 || phoneDigits.length > 15) {
+      res.status(400).json({ error: 'Please enter a valid Tanzanian or international WhatsApp number.' });
       return;
     }
-    if (cleanLocation.length < 3) {
-      res.status(400).json({ error: 'Please enter your delivery location.' });
+    if (cleanLocation.length < 2) {
+      res.status(400).json({ error: 'Please enter your delivery location (city or area).' });
       return;
     }
     if (!Array.isArray(items) || items.length === 0) {
@@ -472,26 +475,42 @@ app.post('/api/orders', async (req, res) => {
 
       const itemLines = resolvedItems.map(
         (item, idx) =>
-          `${idx + 1}. ${item.productName}\n   SKU: ${item.sku} | Size: ${item.size} | Qty: ${item.quantity}\n   Unit: ${formatPriceServer(item.unitPrice, selectedCurrency)} | Subtotal: ${formatPriceServer(item.lineTotal, selectedCurrency)}`
+          `${idx + 1}. Product: ${item.productName}\n   SKU: ${item.sku} | Size: ${item.size} | Quantity: ${item.quantity}\n   Unit Price: ${formatPriceServer(item.unitPrice, selectedCurrency)}\n   Subtotal: ${formatPriceServer(item.lineTotal, selectedCurrency)}`
       );
 
+      const formattedOrderTotal = formatPriceServer(orderTotal, selectedCurrency);
+
       const whatsappMessage = [
-        `VELTE ORDER — ${orderNumber}`,
-        `--------------------------------`,
-        `Customer: ${cleanName}`,
-        `Phone: ${normalizedPhone}`,
-        `Delivery Location: ${cleanLocation}`,
-        `Currency: ${selectedCurrency}`,
+        `VELTE — NEW ORDER`,
         ``,
-        `ORDER ITEMS:`,
+        `Order Reference: ${orderNumber}`,
+        ``,
+        `CUSTOMER DETAILS`,
+        `Name: ${cleanName}`,
+        `WhatsApp: ${normalizedPhone}`,
+        `Delivery Location: ${cleanLocation}`,
+        ``,
+        `ORDER ITEMS`,
+        ``,
         ...itemLines,
         ``,
-        `ORDER TOTAL: ${formatPriceServer(orderTotal, selectedCurrency)}`,
+        `ORDER SUMMARY`,
+        ``,
+        `Subtotal: ${formattedOrderTotal}`,
+        `Delivery: To be confirmed`,
+        `Total: ${formattedOrderTotal} + delivery`,
+        ``,
+        `Currency: ${selectedCurrency}`,
         cleanNotes ? `Notes: ${cleanNotes}` : '',
-        `--------------------------------`,
-        `Sent via VELTE Online Store`,
+        ``,
+        `Please confirm this order and provide delivery arrangements.`,
+        ``,
+        `Thank you for choosing VELTE.`,
       ]
-        .filter(Boolean)
+        .filter((line, idx, arr) => {
+          if (line !== '') return true;
+          return arr[idx - 1] !== '';
+        })
         .join('\n');
 
       const [order] = await tx

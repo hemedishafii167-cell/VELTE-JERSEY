@@ -1,15 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Minus,
   Plus,
   ShoppingBag,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
-import { formatMoney, VIEW_TYPE_LABELS } from '../lib/format.ts';
+import {
+  cleanOptionalText,
+  formatMoney,
+  resolveEffectiveCurrency,
+  VIEW_TYPE_LABELS,
+} from '../lib/format.ts';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { ProductImage } from '../components/ProductImage.tsx';
 
@@ -22,15 +30,18 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
 
   const product = products.find((p) => p.slug === slug);
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
-  const [zoomActive, setZoomActive] = useState(false);
-  const [zoomOrigin, setZoomOrigin] = useState<{ x: number; y: number }>({ x: 50, y: 50 });
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxZoomed, setLightboxZoomed] = useState(false);
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
   const [addedFeedback, setAddedFeedback] = useState<boolean>(false);
+  const feedbackTimerRef = useRef<number | null>(null);
+  const lastAddClickRef = useRef<number>(0);
 
   useEffect(() => {
     setSelectedImageIdx(0);
-    setZoomActive(false);
+    setLightboxOpen(false);
+    setLightboxZoomed(false);
     setQuantity(1);
     setAddedFeedback(false);
 
@@ -39,6 +50,37 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
       setSelectedVariantId(firstInStock?.id || product.variants[0]?.id || '');
     }
   }, [slug, product?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const images = product?.images ?? [];
+  const totalImages = images.length;
+
+  useEffect(() => {
+    if (!lightboxOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxOpen(false);
+        setLightboxZoomed(false);
+      } else if (e.key === 'ArrowRight' && totalImages > 1) {
+        setSelectedImageIdx((idx) => (idx + 1) % totalImages);
+        setLightboxZoomed(false);
+      } else if (e.key === 'ArrowLeft' && totalImages > 1) {
+        setSelectedImageIdx((idx) => (idx - 1 + totalImages) % totalImages);
+        setLightboxZoomed(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxOpen, totalImages]);
 
   if (!product) {
     return (
@@ -60,29 +102,52 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
     );
   }
 
-  const images = product.images.length > 0 ? product.images : [];
   const activeImage = images[selectedImageIdx] || images[0];
   const selectedVariant =
     product.variants.find((v) => v.id === selectedVariantId) || product.variants[0];
-  const maxAvailable = selectedVariant?.quantity ?? 0;
+  const isVariantAvailable = Boolean(selectedVariant && selectedVariant.isActive);
+  const maxAvailable = isVariantAvailable ? selectedVariant?.quantity ?? 0 : 0;
+  const lowStockThreshold = selectedVariant?.lowStockThreshold ?? 4;
+
+  const hasTzs = Number(product.priceTzs) > 0;
+  const hasUsd = Number(product.priceUsd) > 0;
+  const effectiveCurrency = resolveEffectiveCurrency(product.priceTzs, product.priceUsd, currency);
+  const primaryPriceLabel = formatMoney(product.priceTzs, product.priceUsd, currency);
+  const secondaryPriceLabel =
+    hasTzs && hasUsd
+      ? effectiveCurrency === 'TZS'
+        ? `$${Number(product.priceUsd).toFixed(2)} USD`
+        : `TZS ${Math.round(product.priceTzs).toLocaleString('en-US')}`
+      : currency === 'USD' && !hasUsd && hasTzs
+        ? 'Priced in TZS'
+        : '';
+
+  const cleanDescription = cleanOptionalText(product.description);
+  const cleanFabricDetails = cleanOptionalText(product.fabricDetails);
+
+  const metaParts: { text: string; mono?: boolean; accent?: boolean }[] = [];
+  if (product.categoryName) metaParts.push({ text: product.categoryName });
+  if (product.sku) metaParts.push({ text: product.sku, mono: true });
+  if (product.isDemo) metaParts.push({ text: 'Demo Catalogue', accent: true });
 
   const relatedProducts = products
     .filter((p) => p.id !== product.id && p.categoryId === product.categoryId)
     .slice(0, 3);
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!zoomActive) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
-    setZoomOrigin({ x: Math.max(0, Math.min(100, x)), y: Math.max(0, Math.min(100, y)) });
-  };
-
   const handleAddToBag = () => {
     if (!selectedVariant || maxAvailable <= 0) return;
+    const now = Date.now();
+    if (now - lastAddClickRef.current < 350) return;
+    lastAddClickRef.current = now;
+
     addToCart(product, selectedVariant, quantity);
     setAddedFeedback(true);
-    window.setTimeout(() => setAddedFeedback(false), 2600);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setAddedFeedback(false);
+    }, 3000);
   };
 
   return (
@@ -100,137 +165,163 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
           </button>
         </div>
 
-        {/* Main Product Split */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          {/* Left: Gallery with Front/Back/Side Views + Image Zoom */}
-          <div className="lg:col-span-7 space-y-4 lg:sticky lg:top-24">
-            <div
-              onMouseMove={handleMouseMove}
-              onClick={() => setZoomActive((z) => !z)}
-              className={`relative border border-[#101010]/10 rounded-lg overflow-hidden ${
-                zoomActive ? 'cursor-zoom-out' : 'cursor-zoom-in'
-              }`}
-            >
-              <ProductImage
-                src={activeImage?.imageUrl}
-                alt={activeImage?.altText || product.name}
-                fallbackTitle={product.name}
-                aspectClassName="aspect-square max-h-[600px] mx-auto w-full"
-                loading="eager"
-                sizes="(max-width: 1024px) 100vw, 58vw"
-                imgStyle={
-                  zoomActive
-                    ? {
-                        transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%`,
-                        transform: 'scale(1.9)',
-                      }
-                    : undefined
-                }
-                imgClassName="transition-transform duration-200"
-              />
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setZoomActive((z) => !z);
+        {/* Balanced 2-Column Editorial Product View (~58% Gallery / ~42% Purchase Info) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+          {/* Left: Consistent Aspect Gallery + Equal Thumbnail Strip */}
+          <div className="lg:col-span-7 space-y-4">
+            <div className="relative bg-white border border-[#101010]/10 rounded-lg overflow-hidden">
+              <div
+                role={activeImage?.imageUrl ? 'button' : undefined}
+                tabIndex={activeImage?.imageUrl ? 0 : undefined}
+                aria-label={activeImage?.imageUrl ? 'Open enlarged product image' : undefined}
+                onClick={() => {
+                  if (activeImage?.imageUrl) {
+                    setLightboxZoomed(false);
+                    setLightboxOpen(true);
+                  }
                 }}
-                aria-label={zoomActive ? 'Disable image zoom' : 'Enable image zoom'}
-                className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-2 bg-[#101010]/85 text-white text-xs font-medium rounded-md hover:bg-[#101010] cursor-pointer"
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && activeImage?.imageUrl) {
+                    e.preventDefault();
+                    setLightboxZoomed(false);
+                    setLightboxOpen(true);
+                  }
+                }}
+                className={activeImage?.imageUrl ? 'cursor-zoom-in' : undefined}
               >
-                {zoomActive ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-3.5 h-3.5" />}
-                <span>{zoomActive ? 'Reset Zoom' : 'Zoom'}</span>
-              </button>
+                <ProductImage
+                  src={activeImage?.imageUrl}
+                  alt={activeImage?.altText || product.name}
+                  fallbackTitle={product.name}
+                  aspectClassName="aspect-[4/5] max-h-[620px] mx-auto w-full"
+                  loading="eager"
+                  sizes="(max-width: 1024px) 100vw, 58vw"
+                />
+              </div>
 
               {activeImage && (
-                <div className="absolute top-3 left-3 px-2.5 py-1 bg-white/90 text-[#101010] text-xs font-medium rounded">
+                <div className="absolute top-3 left-3 px-2.5 py-1 bg-white/95 border border-[#101010]/10 text-[#101010] text-[11px] font-medium tracking-wide rounded pointer-events-none">
                   {VIEW_TYPE_LABELS[activeImage.viewType] || 'Product View'}
                 </div>
               )}
+
+              {activeImage?.imageUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLightboxZoomed(false);
+                    setLightboxOpen(true);
+                  }}
+                  aria-label="Inspect product image"
+                  className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-2 bg-[#101010]/85 text-white text-xs font-medium rounded-md hover:bg-[#101010] transition-colors cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                  <span>Zoom</span>
+                </button>
+              )}
             </div>
 
-            {/* Multi-View Thumbnails (Front / Back / Side) */}
+            {/* Equal-Sized Horizontal Thumbnails */}
             {images.length > 0 && (
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
-                {images.map((img, idx) => (
-                  <button
-                    key={img.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedImageIdx(idx);
-                      setZoomActive(false);
-                    }}
-                    className={`text-left rounded-md overflow-hidden border transition-colors cursor-pointer bg-white ${
-                      idx === selectedImageIdx
-                        ? 'border-[#101010] ring-1 ring-[#101010]'
-                        : 'border-[#101010]/15 hover:border-[#101010]/45'
-                    }`}
-                  >
-                    <ProductImage
-                      src={img.imageUrl}
-                      alt={img.altText}
-                      fallbackTitle={product.name}
-                      aspectClassName="aspect-square"
-                      sizes="180px"
-                    />
-                    <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#101010]/80 truncate">
-                      {VIEW_TYPE_LABELS[img.viewType] || `View ${idx + 1}`}
-                    </div>
-                  </button>
-                ))}
+              <div className="flex items-stretch gap-3 overflow-x-auto pb-1">
+                {images.map((img, idx) => {
+                  const isActive = idx === selectedImageIdx;
+                  return (
+                    <button
+                      key={img.id}
+                      type="button"
+                      onClick={() => setSelectedImageIdx(idx)}
+                      className={`shrink-0 w-20 sm:w-24 text-left rounded-md overflow-hidden border transition-all cursor-pointer bg-white ${
+                        isActive
+                          ? 'border-[#101010] ring-1 ring-[#101010]'
+                          : 'border-[#101010]/15 hover:border-[#101010]/45'
+                      }`}
+                    >
+                      <ProductImage
+                        src={img.imageUrl}
+                        alt={img.altText || `${product.name} view ${idx + 1}`}
+                        fallbackTitle={product.name}
+                        aspectClassName="aspect-square"
+                        sizes="96px"
+                      />
+                      <div className="px-2 py-1.5 text-[11px] font-medium text-[#101010]/80 truncate border-t border-[#101010]/8">
+                        {VIEW_TYPE_LABELS[img.viewType] || `View ${idx + 1}`}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Right: Contiguous Purchase Module */}
+          {/* Right: Editorial Product Details & Purchase Module */}
           <div className="lg:col-span-5 bg-white border border-[#101010]/10 rounded-lg p-6 sm:p-8 space-y-6 lg:sticky lg:top-24">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#101010]/60">
-                <span>{product.categoryName}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono">{product.sku}</span>
-                {product.isDemo && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-[#9A7B16] font-semibold">Demo Catalogue Item</span>
-                  </>
-                )}
-              </div>
+            {/* 1. Collection Name & SKU | 2. Product Name | 3. Currency Pricing */}
+            <div className="space-y-2.5">
+              {metaParts.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#101010]/60">
+                  {metaParts.map((part, idx) => (
+                    <React.Fragment key={`${part.text}-${idx}`}>
+                      {idx > 0 && <span aria-hidden="true">·</span>}
+                      <span
+                        className={`${part.mono ? 'font-mono' : ''} ${
+                          part.accent ? 'text-[#9A7B16] font-semibold' : ''
+                        }`.trim()}
+                      >
+                        {part.text}
+                      </span>
+                    </React.Fragment>
+                  ))}
+                </div>
+              )}
 
-              <h1 className="font-display text-3xl sm:text-4xl font-bold uppercase tracking-tight text-[#101010]">
+              <h1 className="font-display text-3xl sm:text-4xl font-bold uppercase tracking-tight text-[#101010] leading-[1.05]">
                 {product.name}
               </h1>
 
-              <div className="pt-1 flex items-baseline justify-between gap-4">
+              <div className="pt-1 flex flex-wrap items-baseline justify-between gap-3">
                 <p className="font-mono text-2xl font-semibold text-[#101010] tabular-nums">
-                  {formatMoney(product.priceTzs, product.priceUsd, currency)}
+                  {primaryPriceLabel}
                 </p>
-                <p className="text-xs text-[#101010]/60 font-mono">
-                  {currency === 'TZS'
-                    ? `$${Number(product.priceUsd).toFixed(2)} USD`
-                    : `TZS ${Math.round(product.priceTzs).toLocaleString('en-US')}`}
-                </p>
+                {secondaryPriceLabel && (
+                  <p className="text-xs text-[#101010]/60 font-mono tabular-nums">
+                    {secondaryPriceLabel}
+                  </p>
+                )}
               </div>
             </div>
 
-            <p className="text-sm text-[#101010]/80 leading-relaxed">{product.description}</p>
+            {/* 4. Product Description (rendered only when meaningful content exists) */}
+            {cleanDescription && (
+              <p className="text-sm text-[#101010]/80 leading-relaxed">{cleanDescription}</p>
+            )}
 
-            {/* Size Selector */}
-            <div className="space-y-3 pt-2 border-t border-[#101010]/10">
-              <div className="flex items-center justify-between text-xs">
+            {/* 5. Size Selection & Live Stock Availability */}
+            <div className="space-y-3 pt-4 border-t border-[#101010]/10">
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold uppercase tracking-wider text-[#101010]">
                   Select Size
                 </span>
-                <span className="text-[#101010]/65 font-mono tabular-nums">
-                  {selectedVariant
-                    ? maxAvailable > 0
-                      ? `${maxAvailable} units in stock`
-                      : 'Out of stock'
-                    : ''}
-                </span>
+                {selectedVariant && (
+                  <span
+                    className={`font-mono tabular-nums ${
+                      maxAvailable <= 0
+                        ? 'text-red-700 font-semibold'
+                        : maxAvailable <= lowStockThreshold
+                          ? 'text-[#9A7B16] font-semibold'
+                          : 'text-[#101010]/70'
+                    }`}
+                  >
+                    {maxAvailable <= 0
+                      ? 'Out of stock'
+                      : maxAvailable <= lowStockThreshold
+                        ? `Low stock · ${maxAvailable} ${maxAvailable === 1 ? 'unit' : 'units'} left`
+                        : `${maxAvailable} ${maxAvailable === 1 ? 'unit' : 'units'} in stock`}
+                  </span>
+                )}
               </div>
 
-              <div className="grid grid-cols-5 gap-2">
+              <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
                 {product.variants.map((variant) => {
                   const isSelected = variant.id === selectedVariant?.id;
                   const outOfStock = !variant.isActive || variant.quantity <= 0;
@@ -241,7 +332,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
                       disabled={outOfStock}
                       onClick={() => {
                         setSelectedVariantId(variant.id);
-                        setQuantity(1);
+                        setQuantity((prev) => Math.max(1, Math.min(prev, variant.quantity)));
                       }}
                       className={`py-2.5 min-h-[44px] rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                         isSelected
@@ -258,71 +349,81 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
               </div>
             </div>
 
-            {/* Quantity & Add to Bag */}
-            <div className="space-y-3">
-              <div className="flex items-center gap-3">
+            {/* 6. Quantity Selector & Full-Width Black ADD TO BAG */}
+            <div className="space-y-3 pt-2">
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#101010]">
+                  Quantity
+                </span>
                 <div className="inline-flex items-center border border-[#101010]/20 rounded-md bg-[#F7F6F2]">
                   <button
                     type="button"
                     aria-label="Decrease quantity"
-                    disabled={quantity <= 1}
+                    disabled={quantity <= 1 || maxAvailable <= 0}
                     onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                    className="w-11 h-11 flex items-center justify-center text-[#101010] disabled:opacity-40 cursor-pointer"
+                    className="w-10 h-10 flex items-center justify-center text-[#101010] disabled:opacity-40 cursor-pointer"
                   >
-                    <Minus className="w-4 h-4" />
+                    <Minus className="w-3.5 h-3.5" />
                   </button>
                   <span className="w-10 text-center font-mono text-sm font-semibold tabular-nums">
-                    {quantity}
+                    {maxAvailable > 0 ? quantity : 0}
                   </span>
                   <button
                     type="button"
                     aria-label="Increase quantity"
-                    disabled={quantity >= maxAvailable}
+                    disabled={quantity >= maxAvailable || maxAvailable <= 0}
                     onClick={() => setQuantity((q) => Math.min(maxAvailable, q + 1))}
-                    className="w-11 h-11 flex items-center justify-center text-[#101010] disabled:opacity-40 cursor-pointer"
+                    className="w-10 h-10 flex items-center justify-center text-[#101010] disabled:opacity-40 cursor-pointer"
                   >
-                    <Plus className="w-4 h-4" />
+                    <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  disabled={!selectedVariant || maxAvailable <= 0}
-                  onClick={handleAddToBag}
-                  className="flex-1 min-h-[46px] px-6 py-3 bg-[#101010] text-white hover:bg-[#D4AF37] hover:text-[#101010] transition-colors text-xs font-bold tracking-[0.15em] uppercase rounded-md inline-flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
-                >
-                  {addedFeedback ? (
-                    <>
-                      <Check className="w-4 h-4" />
-                      <span>Added to Bag</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShoppingBag className="w-4 h-4" />
-                      <span>{maxAvailable > 0 ? 'Add to Bag' : 'Sold Out'}</span>
-                    </>
-                  )}
-                </button>
               </div>
 
+              <button
+                type="button"
+                disabled={!selectedVariant || maxAvailable <= 0}
+                onClick={handleAddToBag}
+                className="w-full min-h-[48px] px-6 py-3.5 bg-[#101010] text-white hover:bg-[#D4AF37] hover:text-[#101010] transition-colors text-xs font-bold tracking-[0.16em] uppercase rounded-md inline-flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
+              >
+                {addedFeedback ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>Added to Bag</span>
+                  </>
+                ) : (
+                  <>
+                    <ShoppingBag className="w-4 h-4" />
+                    <span>{maxAvailable > 0 ? 'Add to Bag' : 'Out of Stock'}</span>
+                  </>
+                )}
+              </button>
+
               {addedFeedback && (
-                <button
-                  type="button"
-                  onClick={() => navigate('/cart')}
-                  className="w-full py-2.5 border border-[#101010] text-[#101010] hover:bg-[#101010] hover:text-white transition-colors text-xs font-semibold uppercase tracking-wider rounded-md cursor-pointer"
-                >
-                  Proceed to Shopping Bag &amp; WhatsApp Checkout
-                </button>
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="text-xs text-emerald-800 font-medium">
+                    Added size {selectedVariant?.size} to your shopping bag.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/cart')}
+                    className="text-xs font-semibold uppercase tracking-wider text-[#101010] underline underline-offset-4 hover:text-[#9A7B16] cursor-pointer"
+                  >
+                    View Bag
+                  </button>
+                </div>
               )}
             </div>
 
-            {/* Fabric & Craft Details */}
-            <div className="pt-4 border-t border-[#101010]/10 space-y-2">
-              <h2 className="font-sans text-xs font-semibold uppercase tracking-wider text-[#101010]">
-                Fabric &amp; Construction
-              </h2>
-              <p className="text-xs text-[#101010]/75 leading-relaxed">{product.fabricDetails}</p>
-            </div>
+            {/* 7. Fabric & Construction (rendered only when details exist) */}
+            {cleanFabricDetails && (
+              <div className="pt-4 border-t border-[#101010]/10 space-y-2">
+                <h2 className="font-sans text-xs font-semibold uppercase tracking-wider text-[#101010]">
+                  Fabric &amp; Construction
+                </h2>
+                <p className="text-xs text-[#101010]/75 leading-relaxed">{cleanFabricDetails}</p>
+              </div>
+            )}
           </div>
         </div>
 
@@ -340,6 +441,141 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({ slug }) =>
           </section>
         )}
       </div>
+
+      {/* Fullscreen Image Lightbox */}
+      {lightboxOpen && activeImage?.imageUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${product.name} enlarged view`}
+          onClick={() => {
+            setLightboxOpen(false);
+            setLightboxZoomed(false);
+          }}
+          className="fixed inset-0 z-50 bg-[#101010]/95 flex flex-col justify-between p-4 sm:p-6"
+        >
+          {/* Top Bar */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-between gap-4 text-white"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider truncate">
+                {product.name}
+              </p>
+              <p className="text-[11px] text-white/65">
+                {VIEW_TYPE_LABELS[activeImage.viewType] || `View ${selectedImageIdx + 1}`}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setLightboxZoomed((z) => !z)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-medium rounded-md transition-colors cursor-pointer"
+              >
+                {lightboxZoomed ? (
+                  <>
+                    <ZoomOut className="w-4 h-4" />
+                    <span>Fit Screen</span>
+                  </>
+                ) : (
+                  <>
+                    <ZoomIn className="w-4 h-4" />
+                    <span>Zoom 2×</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLightboxOpen(false);
+                  setLightboxZoomed(false);
+                }}
+                aria-label="Close lightbox"
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white text-[#101010] hover:bg-[#D4AF37] text-xs font-bold uppercase tracking-wider rounded-md transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Close</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Main Zoomable Image */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex-1 flex items-center justify-center overflow-auto my-4"
+          >
+            {images.length > 1 && (
+              <button
+                type="button"
+                aria-label="Previous image"
+                onClick={() => {
+                  setSelectedImageIdx((idx) => (idx - 1 + images.length) % images.length);
+                  setLightboxZoomed(false);
+                }}
+                className="absolute left-2 sm:left-4 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+            )}
+
+            <img
+              src={activeImage.imageUrl}
+              alt={activeImage.altText || product.name}
+              onClick={() => setLightboxZoomed((z) => !z)}
+              className={`max-h-[76vh] max-w-full object-contain object-center transition-transform duration-200 select-none ${
+                lightboxZoomed ? 'scale-150 sm:scale-[1.85] cursor-zoom-out' : 'cursor-zoom-in'
+              }`}
+            />
+
+            {images.length > 1 && (
+              <button
+                type="button"
+                aria-label="Next image"
+                onClick={() => {
+                  setSelectedImageIdx((idx) => (idx + 1) % images.length);
+                  setLightboxZoomed(false);
+                }}
+                className="absolute right-2 sm:right-4 z-10 w-10 h-10 rounded-full bg-white/15 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+
+          {/* Lightbox Thumbnails */}
+          {images.length > 1 && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center justify-center gap-2 overflow-x-auto pb-1"
+            >
+              {images.map((img, idx) => (
+                <button
+                  key={img.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedImageIdx(idx);
+                    setLightboxZoomed(false);
+                  }}
+                  className={`w-14 h-14 shrink-0 rounded overflow-hidden border bg-white/95 cursor-pointer ${
+                    idx === selectedImageIdx
+                      ? 'border-[#D4AF37] ring-2 ring-[#D4AF37]'
+                      : 'border-white/25 opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  <img
+                    src={img.imageUrl}
+                    alt={img.altText || product.name}
+                    className="w-full h-full object-contain object-center"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

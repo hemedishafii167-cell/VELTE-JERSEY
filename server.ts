@@ -20,6 +20,7 @@ import {
   products,
   productVariants,
   profiles,
+  skuSequences,
   storeSettings,
 } from './src/db/schema.ts';
 import {
@@ -28,6 +29,8 @@ import {
   syncUserProfile,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import { formatCategorySku, getCategorySkuCode } from './src/lib/sku.ts';
+import { cleanOptionalText } from './src/lib/format.ts';
 import type {
   CurrencyCode,
   OrderDTO,
@@ -431,6 +434,10 @@ app.post('/api/orders', async (req, res) => {
           throw new Error(`OUT_OF_STOCK:${row.productName} (${row.size})`);
         }
 
+        if (selectedCurrency === 'USD' && Number(row.priceUsd) <= 0) {
+          throw new Error(`USD_UNAVAILABLE:${row.productName}`);
+        }
+
         const unitPrice =
           selectedCurrency === 'TZS' ? row.priceTzs : Number(row.priceUsd);
         const lineTotal =
@@ -603,6 +610,12 @@ app.post('/api/orders', async (req, res) => {
     }
     if (msg.startsWith('OUT_OF_STOCK:')) {
       res.status(400).json({ error: `Insufficient stock for ${msg.replace('OUT_OF_STOCK:', '')}.` });
+      return;
+    }
+    if (msg.startsWith('USD_UNAVAILABLE:')) {
+      res.status(400).json({
+        error: `${msg.replace('USD_UNAVAILABLE:', '')} is priced in TZS only. Switch currency to TZS to order.`,
+      });
       return;
     }
     console.error('Order creation failed:', error);
@@ -851,6 +864,90 @@ app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
   }
 });
 
+async function generateNextSkuForCategory(
+  txOrDb: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0],
+  categoryId: string,
+  reserve: boolean
+): Promise<{ sku: string; categoryCode: string; sequenceNumber: number }> {
+  const catRows = await txOrDb
+    .select()
+    .from(categories)
+    .where(eq(categories.id, categoryId))
+    .limit(1);
+
+  if (catRows.length === 0) {
+    throw new Error('CATEGORY_NOT_FOUND');
+  }
+
+  const categoryCode = getCategorySkuCode(catRows[0]);
+
+  if (reserve) {
+    await txOrDb.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtext(${`velte-sku:${categoryCode}`}))`
+    );
+  }
+
+  let seqLast = 0;
+  try {
+    const seqRows = await txOrDb
+      .select()
+      .from(skuSequences)
+      .where(eq(skuSequences.categoryCode, categoryCode))
+      .limit(1);
+    seqLast = seqRows[0]?.lastNumber ?? 0;
+  } catch {
+    seqLast = 0;
+  }
+
+  const allProductSkus = await txOrDb
+    .select({ sku: products.sku })
+    .from(products);
+
+  const existingSet = new Set(allProductSkus.map((r) => r.sku.trim().toUpperCase()));
+  const pattern = new RegExp(`^VLT-${categoryCode}-(\\d+)$`, 'i');
+  let maxExisting = 0;
+
+  for (const row of allProductSkus) {
+    const match = row.sku.trim().match(pattern);
+    if (match) {
+      const num = Number.parseInt(match[1], 10);
+      if (Number.isFinite(num) && num > maxExisting) {
+        maxExisting = num;
+      }
+    }
+  }
+
+  let candidateNum = Math.max(seqLast, maxExisting) + 1;
+  let candidateSku = formatCategorySku(categoryCode, candidateNum);
+  while (existingSet.has(candidateSku)) {
+    candidateNum += 1;
+    candidateSku = formatCategorySku(categoryCode, candidateNum);
+  }
+
+  if (reserve) {
+    try {
+      await txOrDb
+        .insert(skuSequences)
+        .values({
+          categoryCode,
+          lastNumber: candidateNum,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: skuSequences.categoryCode,
+          set: {
+            lastNumber: candidateNum,
+            updatedAt: new Date(),
+          },
+        });
+    } catch {
+      // Fallback if sku_sequences table is not yet present
+    }
+  }
+
+  return { sku: candidateSku, categoryCode, sequenceNumber: candidateNum };
+}
+
 app.get('/api/admin/products', requireAuth, requireAdmin, async (_req, res) => {
   try {
     await ensureInitialData();
@@ -862,37 +959,71 @@ app.get('/api/admin/products', requireAuth, requireAdmin, async (_req, res) => {
   }
 });
 
+app.get('/api/admin/products/next-sku', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    await ensureInitialData();
+    const categoryId = typeof req.query['categoryId'] === 'string' ? req.query['categoryId'].trim() : '';
+    if (!categoryId) {
+      res.status(400).json({ error: 'categoryId is required.' });
+      return;
+    }
+    const preview = await generateNextSkuForCategory(db, categoryId, false);
+    res.json(preview);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : '';
+    if (msg === 'CATEGORY_NOT_FOUND') {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+    console.error('Next SKU preview failed:', error);
+    res.status(500).json({ error: 'Unable to preview SKU.' });
+  }
+});
+
 app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
   try {
+    await ensureInitialData();
     const body = req.body ?? {};
     const name = typeof body.name === 'string' ? body.name.trim() : '';
-    const sku = typeof body.sku === 'string' ? body.sku.trim().toUpperCase() : '';
-    const categoryId = typeof body.categoryId === 'string' ? body.categoryId : '';
-    const description = typeof body.description === 'string' ? body.description.trim() : '';
-    const fabricDetails = typeof body.fabricDetails === 'string' ? body.fabricDetails.trim() : '';
-    const priceTzs = Number(body.priceTzs ?? 0);
-    const priceUsd = Number(body.priceUsd ?? 0);
+    const categoryId = typeof body.categoryId === 'string' ? body.categoryId.trim() : '';
+    const description = cleanOptionalText(typeof body.description === 'string' ? body.description : '');
+    const fabricDetails = cleanOptionalText(
+      typeof body.fabricDetails === 'string' ? body.fabricDetails : ''
+    );
+    const parsedTzs = body.priceTzs === '' || body.priceTzs === undefined || body.priceTzs === null ? 0 : Number(body.priceTzs);
+    const parsedUsd = body.priceUsd === '' || body.priceUsd === undefined || body.priceUsd === null ? 0 : Number(body.priceUsd);
 
-    if (!name || !sku || !categoryId || !description || priceTzs < 0 || priceUsd < 0) {
-      res.status(400).json({ error: 'Please complete all required product fields.' });
+    if (
+      !name ||
+      !categoryId ||
+      !Number.isFinite(parsedTzs) ||
+      !Number.isFinite(parsedUsd) ||
+      parsedTzs < 0 ||
+      parsedUsd < 0 ||
+      (parsedTzs <= 0 && parsedUsd <= 0)
+    ) {
+      res.status(400).json({
+        error: 'Please enter product name, category, and a valid positive TZS or USD price.',
+      });
       return;
     }
 
-    const baseSlug = slugify(name) || slugify(sku);
-    const slug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
-
     const createdId = await db.transaction(async (tx) => {
+      const { sku: generatedSku } = await generateNextSkuForCategory(tx, categoryId, true);
+      const baseSlug = slugify(name) || slugify(generatedSku);
+      const slug = `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`;
+
       const [inserted] = await tx
         .insert(products)
         .values({
           categoryId,
           name,
           slug,
-          sku,
+          sku: generatedSku,
           description,
-          fabricDetails: fabricDetails || 'Performance athletic knit fabric',
-          priceTzs: Math.round(priceTzs),
-          priceUsd: priceUsd.toFixed(2),
+          fabricDetails,
+          priceTzs: Math.round(parsedTzs),
+          priceUsd: parsedUsd.toFixed(2),
           isFeatured: Boolean(body.isFeatured),
           isNewArrival: Boolean(body.isNewArrival),
           isBestSeller: Boolean(body.isBestSeller),
@@ -928,7 +1059,7 @@ app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
           .values({
             productId: inserted.id,
             size: sizeLabel,
-            variantSku: `${sku}-${sizeLabel}`,
+            variantSku: `${generatedSku}-${sizeLabel}`,
             isActive: s?.isActive !== false,
           })
           .returning();
@@ -947,8 +1078,13 @@ app.post('/api/admin/products', requireAuth, requireAdmin, async (req, res) => {
     const product = refreshed.find((p) => p.id === createdId);
     res.status(201).json({ product });
   } catch (error) {
+    const msg = error instanceof Error ? error.message : '';
+    if (msg === 'CATEGORY_NOT_FOUND') {
+      res.status(400).json({ error: 'Selected category was not found.' });
+      return;
+    }
     console.error('Create product failed:', error);
-    res.status(500).json({ error: 'Unable to create product. Ensure SKU is unique.' });
+    res.status(500).json({ error: 'Unable to create product.' });
   }
 });
 
@@ -968,26 +1104,45 @@ app.patch('/api/admin/products/:id', requireAuth, requireAdmin, async (req, res)
     }
 
     const current = existing[0];
-    const nextSku = typeof body.sku === 'string' && body.sku.trim() ? body.sku.trim().toUpperCase() : current.sku;
+    const nextCategoryId = typeof body.categoryId === 'string' && body.categoryId.trim() ? body.categoryId.trim() : current.categoryId;
     const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : current.name;
 
     await db.transaction(async (tx) => {
+      // Preserve existing SKU; only generate one if legacy row has an empty SKU
+      const preservedSku = current.sku?.trim()
+        ? current.sku.trim()
+        : (await generateNextSkuForCategory(tx, nextCategoryId, true)).sku;
+
+      const nextTzs =
+        body.priceTzs !== undefined && body.priceTzs !== '' && body.priceTzs !== null
+          ? Math.max(0, Math.round(Number(body.priceTzs)))
+          : body.priceTzs === ''
+            ? 0
+            : current.priceTzs;
+
+      const nextUsd =
+        body.priceUsd !== undefined && body.priceUsd !== '' && body.priceUsd !== null
+          ? Math.max(0, Number(body.priceUsd)).toFixed(2)
+          : body.priceUsd === ''
+            ? '0.00'
+            : current.priceUsd;
+
       await tx
         .update(products)
         .set({
-          categoryId: typeof body.categoryId === 'string' ? body.categoryId : current.categoryId,
+          categoryId: nextCategoryId,
           name: nextName,
-          sku: nextSku,
+          sku: preservedSku,
           description:
-            typeof body.description === 'string' ? body.description.trim() : current.description,
+            typeof body.description === 'string'
+              ? cleanOptionalText(body.description)
+              : current.description,
           fabricDetails:
             typeof body.fabricDetails === 'string'
-              ? body.fabricDetails.trim()
+              ? cleanOptionalText(body.fabricDetails)
               : current.fabricDetails,
-          priceTzs:
-            body.priceTzs !== undefined ? Math.round(Number(body.priceTzs)) : current.priceTzs,
-          priceUsd:
-            body.priceUsd !== undefined ? Number(body.priceUsd).toFixed(2) : current.priceUsd,
+          priceTzs: Number.isFinite(nextTzs) ? nextTzs : current.priceTzs,
+          priceUsd: Number.isFinite(Number(nextUsd)) ? nextUsd : current.priceUsd,
           isFeatured: body.isFeatured !== undefined ? Boolean(body.isFeatured) : current.isFeatured,
           isNewArrival:
             body.isNewArrival !== undefined ? Boolean(body.isNewArrival) : current.isNewArrival,
@@ -1035,7 +1190,7 @@ app.patch('/api/admin/products/:id', requireAuth, requireAdmin, async (req, res)
           if (found) {
             await tx
               .update(productVariants)
-              .set({ isActive, variantSku: `${nextSku}-${sizeLabel}` })
+              .set({ isActive, variantSku: `${preservedSku}-${sizeLabel}` })
               .where(eq(productVariants.id, found.id));
 
             await tx
@@ -1051,7 +1206,7 @@ app.patch('/api/admin/products/:id', requireAuth, requireAdmin, async (req, res)
               .values({
                 productId,
                 size: sizeLabel,
-                variantSku: `${nextSku}-${sizeLabel}`,
+                variantSku: `${preservedSku}-${sizeLabel}`,
                 isActive,
               })
               .returning();

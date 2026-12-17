@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
-import { formatSingleCurrency } from '../lib/format.ts';
+import { formatSingleCurrency, resolveEffectiveCurrency } from '../lib/format.ts';
 import { ProductImage } from '../components/ProductImage.tsx';
 import type { OrderDTO } from '../types/velte.ts';
 
@@ -68,7 +68,10 @@ export const CartPage: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [whatsappAttempted, setWhatsappAttempted] = useState(false);
 
-  const activeSubtotal = currency === 'TZS' ? cartSubtotalTzs : cartSubtotalUsd;
+  const hasUsdUnavailable = cart.some((item) => Number(item.priceUsd) <= 0);
+  const effectiveCurrency =
+    currency === 'USD' && hasUsdUnavailable ? 'TZS' : currency;
+  const activeSubtotal = effectiveCurrency === 'TZS' ? cartSubtotalTzs : cartSubtotalUsd;
   const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   const validateForm = (): boolean => {
@@ -109,7 +112,7 @@ export const CartPage: React.FC = () => {
           customerName: fullName.trim(),
           customerPhone: phone.trim(),
           deliveryLocation: deliveryLocation.trim(),
-          currency,
+          currency: effectiveCurrency,
           items: cart.map((item) => ({
             variantId: item.variantId,
             quantity: item.quantity,
@@ -343,7 +346,12 @@ export const CartPage: React.FC = () => {
                     fullProduct?.categoryName || item.categoryName || 'VELTE Collection';
                   const availableVariants =
                     fullProduct?.variants.filter((v) => v.isActive && v.quantity > 0) ?? [];
-                  const unitPrice = currency === 'TZS' ? item.priceTzs : item.priceUsd;
+                  const itemCurrency = resolveEffectiveCurrency(
+                    item.priceTzs,
+                    item.priceUsd,
+                    effectiveCurrency
+                  );
+                  const unitPrice = itemCurrency === 'TZS' ? item.priceTzs : item.priceUsd;
                   const lineTotal = unitPrice * item.quantity;
 
                   return (
@@ -387,7 +395,7 @@ export const CartPage: React.FC = () => {
                               </a>
                             </h2>
                             <p className="text-xs text-[#111111]/65 font-mono tabular-nums">
-                              Unit: {formatSingleCurrency(unitPrice, currency)}
+                              Unit: {formatSingleCurrency(unitPrice, itemCurrency)}
                             </p>
                           </div>
 
@@ -461,7 +469,7 @@ export const CartPage: React.FC = () => {
                           </div>
 
                           <p className="font-mono text-sm sm:text-base font-semibold text-[#111111] tabular-nums">
-                            {formatSingleCurrency(lineTotal, currency)}
+                            {formatSingleCurrency(lineTotal, itemCurrency)}
                           </p>
                         </div>
                       </div>
@@ -510,7 +518,7 @@ export const CartPage: React.FC = () => {
                     Subtotal ({totalItems} {totalItems === 1 ? 'item' : 'items'})
                   </span>
                   <span className="font-mono tabular-nums text-[#111111]">
-                    {formatSingleCurrency(activeSubtotal, currency)}
+                    {formatSingleCurrency(activeSubtotal, effectiveCurrency)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-[#111111]/70">
@@ -519,12 +527,19 @@ export const CartPage: React.FC = () => {
                 </div>
                 <div className="flex items-center justify-between text-[#111111]/70">
                   <span>Currency</span>
-                  <span className="font-mono text-xs font-semibold text-[#111111]">{currency}</span>
+                  <span className="font-mono text-xs font-semibold text-[#111111]">
+                    {effectiveCurrency}
+                  </span>
                 </div>
+                {currency === 'USD' && hasUsdUnavailable && (
+                  <p className="text-[11px] text-[#9A7B16]">
+                    Bag contains TZS-only items; order summary is calculated in TZS.
+                  </p>
+                )}
                 <div className="flex items-baseline justify-between gap-2 pt-2.5 border-t border-[#111111]/10 text-sm sm:text-base font-semibold text-[#111111]">
                   <span>Total</span>
                   <span className="font-mono tabular-nums text-right">
-                    {formatSingleCurrency(activeSubtotal, currency)}{' '}
+                    {formatSingleCurrency(activeSubtotal, effectiveCurrency)}{' '}
                     <span className="font-sans text-xs font-normal text-[#111111]/65">
                       + delivery
                     </span>

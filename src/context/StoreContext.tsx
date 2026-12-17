@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, authFetch } from '../lib/firebase.ts';
+import { cleanOptionalText } from '../lib/format.ts';
 import type {
   CartItem,
   CategoryDTO,
@@ -109,7 +110,9 @@ function getPageSeo(path: string, products: ProductDTO[]): { title: string; desc
     const product = products.find((p) => p.slug === slug);
     return {
       title: product ? `${product.name} — VELTE` : 'Product Details — VELTE',
-      description: product?.description ?? 'Explore VELTE product specifications, sizing, and availability.',
+      description:
+        cleanOptionalText(product?.description) ||
+        'Explore VELTE product specifications, sizing, and availability.',
     };
   }
   if (path === '/cart') {

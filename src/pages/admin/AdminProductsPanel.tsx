@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Archive, Edit3, Plus, Trash2, Upload } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { uploadAdminImage } from '../../lib/uploadImage.ts';
+import { formatCategorySku, getCategorySkuCode } from '../../lib/sku.ts';
 import { ProductImage } from '../../components/ProductImage.tsx';
 import type { CategoryDTO, ProductDTO } from '../../types/velte.ts';
 
@@ -12,6 +13,8 @@ interface AdminProductsPanelProps {
 }
 
 const DEFAULT_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
+
+type ImageFormField = 'frontImage' | 'backImage' | 'sideImage' | 'detailImage';
 
 interface ProductFormState {
   id?: string;
@@ -30,6 +33,8 @@ interface ProductFormState {
   frontImage: string;
   backImage: string;
   sideImage: string;
+  detailImage: string;
+  detailViewType: 'detail' | 'closeup';
   sizes: Record<string, { active: boolean; quantity: number }>;
 }
 
@@ -44,8 +49,8 @@ function buildEmptyForm(categories: CategoryDTO[]): ProductFormState {
     categoryId: categories[0]?.id || '',
     description: '',
     fabricDetails: '',
-    priceTzs: '0',
-    priceUsd: '0.00',
+    priceTzs: '',
+    priceUsd: '',
     isFeatured: false,
     isNewArrival: true,
     isBestSeller: false,
@@ -54,6 +59,8 @@ function buildEmptyForm(categories: CategoryDTO[]): ProductFormState {
     frontImage: '',
     backImage: '',
     sideImage: '',
+    detailImage: '',
+    detailViewType: 'detail',
     sizes,
   };
 }
@@ -70,6 +77,7 @@ function productToForm(p: ProductDTO): ProductFormState {
   const front = p.images.find((i) => i.viewType === 'front')?.imageUrl || p.images[0]?.imageUrl || '';
   const back = p.images.find((i) => i.viewType === 'back')?.imageUrl || '';
   const side = p.images.find((i) => i.viewType === 'side')?.imageUrl || '';
+  const detailImg = p.images.find((i) => i.viewType === 'detail' || i.viewType === 'closeup');
 
   return {
     id: p.id,
@@ -78,8 +86,8 @@ function productToForm(p: ProductDTO): ProductFormState {
     categoryId: p.categoryId,
     description: p.description,
     fabricDetails: p.fabricDetails,
-    priceTzs: String(p.priceTzs),
-    priceUsd: String(p.priceUsd),
+    priceTzs: p.priceTzs > 0 ? String(p.priceTzs) : '',
+    priceUsd: p.priceUsd > 0 ? Number(p.priceUsd).toFixed(2) : '',
     isFeatured: p.isFeatured,
     isNewArrival: p.isNewArrival,
     isBestSeller: p.isBestSeller,
@@ -88,6 +96,8 @@ function productToForm(p: ProductDTO): ProductFormState {
     frontImage: front,
     backImage: back,
     sideImage: side,
+    detailImage: detailImg?.imageUrl || '',
+    detailViewType: detailImg?.viewType === 'closeup' ? 'closeup' : 'detail',
     sizes,
   };
 }
@@ -99,11 +109,51 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
 }) => {
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ProductFormState>(() => buildEmptyForm(categories));
+  const [nextSkuPreview, setNextSkuPreview] = useState<string>('');
+  const [loadingSkuPreview, setLoadingSkuPreview] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [uploadingField, setUploadingField] = useState<string | null>(null);
+  const [uploadingField, setUploadingField] = useState<ImageFormField | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  // Fetch authoritative next-SKU preview from server when creating a product
+  useEffect(() => {
+    if (!formOpen || form.id || !form.categoryId) {
+      return;
+    }
+
+    let cancelled = false;
+    const selectedCategory = categories.find((c) => c.id === form.categoryId);
+    const code = getCategorySkuCode(selectedCategory);
+    const localMax = products.reduce((max, p) => {
+      const m = p.sku.trim().match(new RegExp(`^VLT-${code}-(\\d+)$`, 'i'));
+      if (!m) return max;
+      const n = Number.parseInt(m[1], 10);
+      return Number.isFinite(n) && n > max ? n : max;
+    }, 0);
+    setNextSkuPreview(formatCategorySku(code, localMax + 1));
+    setLoadingSkuPreview(true);
+
+    authFetch(`/api/admin/products/next-sku?categoryId=${encodeURIComponent(form.categoryId)}`)
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as { sku?: string };
+        if (!cancelled && typeof data.sku === 'string' && data.sku.trim()) {
+          setNextSkuPreview(data.sku.trim());
+        }
+      })
+      .catch(() => {
+        // Keep fallback local estimate if offline
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSkuPreview(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [formOpen, form.id, form.categoryId, categories, products]);
 
   const openCreate = () => {
     setForm(buildEmptyForm(categories));
@@ -117,10 +167,7 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     setFeedback(null);
   };
 
-  const handleImageUpload = async (
-    field: 'frontImage' | 'backImage' | 'sideImage',
-    file: File | null
-  ) => {
+  const handleImageUpload = async (field: ImageFormField, file: File | null) => {
     if (!file) return;
     setUploadingField(field);
     setFeedback(null);
@@ -141,24 +188,49 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setFeedback(null);
+
+    const parsedTzs = form.priceTzs.trim() === '' ? 0 : Number(form.priceTzs);
+    const parsedUsd = form.priceUsd.trim() === '' ? 0 : Number(form.priceUsd);
+
+    if (
+      !Number.isFinite(parsedTzs) ||
+      !Number.isFinite(parsedUsd) ||
+      parsedTzs < 0 ||
+      parsedUsd < 0 ||
+      (parsedTzs <= 0 && parsedUsd <= 0)
+    ) {
+      setFeedback({
+        type: 'error',
+        text: 'Please enter a positive TZS price (or USD price).',
+      });
+      return;
+    }
+
+    setSaving(true);
 
     const images = [
       form.frontImage.trim() && {
         imageUrl: form.frontImage.trim(),
         viewType: 'front',
-        altText: `${form.name} — Front View`,
+        altText: `${form.name.trim() || 'VELTE'} — Front View`,
       },
       form.backImage.trim() && {
         imageUrl: form.backImage.trim(),
         viewType: 'back',
-        altText: `${form.name} — Back View`,
+        altText: `${form.name.trim() || 'VELTE'} — Back View`,
       },
       form.sideImage.trim() && {
         imageUrl: form.sideImage.trim(),
         viewType: 'side',
-        altText: `${form.name} — Side View`,
+        altText: `${form.name.trim() || 'VELTE'} — Side View`,
+      },
+      form.detailImage.trim() && {
+        imageUrl: form.detailImage.trim(),
+        viewType: form.detailViewType,
+        altText: `${form.name.trim() || 'VELTE'} — ${
+          form.detailViewType === 'closeup' ? 'Close-up' : 'Fabric Detail'
+        }`,
       },
     ].filter(Boolean);
 
@@ -170,12 +242,11 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
 
     const payload = {
       name: form.name.trim(),
-      sku: form.sku.trim(),
       categoryId: form.categoryId || categories[0]?.id,
       description: form.description.trim(),
       fabricDetails: form.fabricDetails.trim(),
-      priceTzs: Number(form.priceTzs),
-      priceUsd: Number(form.priceUsd),
+      priceTzs: Math.round(parsedTzs),
+      priceUsd: Number(parsedUsd.toFixed(2)),
       isFeatured: form.isFeatured,
       isNewArrival: form.isNewArrival,
       isBestSeller: form.isBestSeller,
@@ -198,9 +269,10 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
         return;
       }
 
+      const assignedSku = data?.product?.sku ? ` (${data.product.sku})` : '';
       setFeedback({
         type: 'success',
-        text: form.id ? 'Product updated.' : 'Product created.',
+        text: form.id ? `Product updated${assignedSku}.` : `Product created${assignedSku}.`,
       });
       setFormOpen(false);
       await onRefresh();
@@ -251,8 +323,8 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
             Product &amp; Inventory Catalogue
           </h2>
           <p className="text-xs text-[#101010]/65">
-            Manage live VELTE products, separate TZS/USD pricing, multi-view photos, and per-size
-            stock.
+            Automatic category SKU generation, separate TZS/USD pricing, multi-view photos, and
+            per-size stock.
           </p>
         </div>
 
@@ -278,7 +350,7 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
         </div>
       )}
 
-      {/* Inline Create / Edit Form (No popup modal) */}
+      {/* Inline Create / Edit Form */}
       {formOpen && (
         <form
           onSubmit={handleSave}
@@ -296,20 +368,11 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                 required
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="e.g. Tanzania Matchday Home Jersey"
                 className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold mb-1">SKU *</label>
-              <input
-                type="text"
-                required
-                value={form.sku}
-                onChange={(e) => setForm({ ...form, sku: e.target.value })}
-                placeholder="VLT-TZ-001"
-                className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm font-mono uppercase"
-              />
-            </div>
+
             <div>
               <label className="block text-xs font-semibold mb-1">Category *</label>
               <select
@@ -324,6 +387,32 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                 ))}
               </select>
             </div>
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                {form.id ? 'Product SKU' : 'Generated SKU'}
+              </label>
+              <div
+                aria-live="polite"
+                className="w-full px-3 py-2 bg-[#F7F6F2]/75 border border-dashed border-[#101010]/20 rounded text-sm flex items-center justify-between gap-2"
+              >
+                <span className="font-mono font-semibold text-[#101010] tracking-wide">
+                  {form.id
+                    ? form.sku
+                    : loadingSkuPreview && !nextSkuPreview
+                      ? 'Generating...'
+                      : nextSkuPreview || 'VLT-OT-001'}
+                </span>
+                <span className="text-[10px] font-semibold uppercase tracking-widest text-[#9A7B16]">
+                  {form.id ? 'Locked' : 'Auto-generated'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#101010]/55 mt-1">
+                {form.id
+                  ? 'Existing SKU is preserved across product updates.'
+                  : 'Assigned automatically per category when saved.'}
+              </p>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -332,43 +421,52 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
               <input
                 type="number"
                 min="0"
-                required
+                step="1"
                 value={form.priceTzs}
                 onChange={(e) => setForm({ ...form, priceTzs: e.target.value })}
+                placeholder="e.g. 90000"
                 className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm font-mono"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">USD Price (Admin Defined) *</label>
+              <label className="block text-xs font-semibold mb-1">
+                USD Price (Optional)
+              </label>
               <input
                 type="number"
                 min="0"
                 step="0.01"
-                required
                 value={form.priceUsd}
                 onChange={(e) => setForm({ ...form, priceUsd: e.target.value })}
+                placeholder="Optional — leave blank if TZS only"
                 className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm font-mono"
               />
+              <p className="text-[11px] text-[#101010]/55 mt-1">
+                Storefront displays USD only when a positive USD price is entered.
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold mb-1">Description *</label>
+              <label className="block text-xs font-semibold mb-1">Description (Optional)</label>
               <textarea
                 rows={3}
-                required
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
+                placeholder="Optional product story, silhouette, and matchday details."
                 className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold mb-1">Fabric &amp; Craft Details</label>
+              <label className="block text-xs font-semibold mb-1">
+                Fabric &amp; Construction Details (Optional)
+              </label>
               <textarea
                 rows={3}
                 value={form.fabricDetails}
                 onChange={(e) => setForm({ ...form, fabricDetails: e.target.value })}
+                placeholder="Optional fabric weight, breathable weave, collar, and stitching."
                 className="w-full px-3 py-2 bg-[#F7F6F2] border border-[#101010]/15 rounded text-sm"
               />
             </div>
@@ -379,16 +477,36 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
             <p className="text-xs font-semibold uppercase tracking-wider text-[#101010]">
               Product Images (URL or Direct Upload)
             </p>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {(
                 [
-                  { key: 'frontImage', label: 'Front View Image' },
-                  { key: 'backImage', label: 'Back View Image' },
-                  { key: 'sideImage', label: 'Side View Image' },
+                  { key: 'frontImage', label: 'Front View' },
+                  { key: 'backImage', label: 'Back View' },
+                  { key: 'sideImage', label: 'Side View' },
+                  { key: 'detailImage', label: 'Detail / Close-up' },
                 ] as const
               ).map(({ key, label }) => (
                 <div key={key} className="space-y-2">
-                  <label className="block text-xs font-medium">{label}</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium">{label}</label>
+                    {key === 'detailImage' && (
+                      <select
+                        aria-label="Detail view type"
+                        value={form.detailViewType}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            detailViewType:
+                              e.target.value === 'closeup' ? 'closeup' : 'detail',
+                          })
+                        }
+                        className="px-2 py-0.5 bg-[#F7F6F2] border border-[#101010]/15 rounded text-[11px]"
+                      >
+                        <option value="detail">Fabric Detail</option>
+                        <option value="closeup">Close-up</option>
+                      </select>
+                    )}
+                  </div>
                   <div className="rounded border border-[#101010]/10 overflow-hidden">
                     <ProductImage
                       src={form[key]}
@@ -432,7 +550,10 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
               {DEFAULT_SIZES.map((sz) => {
                 const entry = form.sizes[sz] ?? { active: false, quantity: 0 };
                 return (
-                  <div key={sz} className="p-2.5 bg-[#F7F6F2] rounded border border-[#101010]/10 space-y-1.5">
+                  <div
+                    key={sz}
+                    className="p-2.5 bg-[#F7F6F2] rounded border border-[#101010]/10 space-y-1.5"
+                  >
                     <label className="flex items-center gap-2 text-xs font-semibold">
                       <input
                         type="checkbox"
@@ -488,9 +609,7 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                 <input
                   type="checkbox"
                   checked={Boolean(form[flag.key as keyof ProductFormState])}
-                  onChange={(e) =>
-                    setForm({ ...form, [flag.key]: e.target.checked })
-                  }
+                  onChange={(e) => setForm({ ...form, [flag.key]: e.target.checked })}
                 />
                 <span>{flag.label}</span>
               </label>
@@ -566,9 +685,11 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                   </td>
                   <td className="py-3 px-4 font-mono">{p.sku}</td>
                   <td className="py-3 px-4 font-mono tabular-nums">
-                    {p.priceTzs.toLocaleString('en-US')}
+                    {p.priceTzs > 0 ? p.priceTzs.toLocaleString('en-US') : '—'}
                   </td>
-                  <td className="py-3 px-4 font-mono tabular-nums">${p.priceUsd.toFixed(2)}</td>
+                  <td className="py-3 px-4 font-mono tabular-nums">
+                    {p.priceUsd > 0 ? `$${p.priceUsd.toFixed(2)}` : '—'}
+                  </td>
                   <td className="py-3 px-4 font-mono tabular-nums">{p.totalStock}</td>
                   <td className="py-3 px-4">
                     <span className={p.isActive ? 'text-emerald-800 font-medium' : 'text-[#101010]/50'}>

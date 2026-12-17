@@ -35,6 +35,13 @@ export async function ensureInitialData(): Promise<void> {
         await db.execute(
           sql`ALTER TABLE categories ADD COLUMN IF NOT EXISTS image_position text NOT NULL DEFAULT '50% 25%'`
         );
+        await db.execute(
+          sql`CREATE TABLE IF NOT EXISTS sku_sequences (
+            category_code text PRIMARY KEY NOT NULL,
+            last_number integer NOT NULL DEFAULT 0,
+            updated_at timestamp NOT NULL DEFAULT now()
+          )`
+        );
       } catch {
         // Non-owner runtime DB roles apply schema updates via drizzle-kit push
       }

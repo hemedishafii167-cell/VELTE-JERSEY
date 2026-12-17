@@ -80,6 +80,10 @@ async function ensureResponsiveVariant(
 }
 
 app.use(express.json({ limit: '10mb' }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  next();
+});
 app.get('/uploads/:filename', async (req, res, next) => {
   const widthParam = Number(req.query['w']);
   if (!RESPONSIVE_WIDTHS.includes(widthParam as (typeof RESPONSIVE_WIDTHS)[number])) {
@@ -1367,28 +1371,167 @@ app.patch('/api/admin/products/:id', requireAuth, requireAdmin, async (req, res)
   }
 });
 
+async function cleanupUnusedUploadFiles(imageUrls: string[]): Promise<void> {
+  const uploadFilenames = Array.from(
+    new Set(
+      imageUrls
+        .map((raw) => raw.split('?')[0].trim())
+        .filter((u) => u.startsWith('/uploads/'))
+        .map((u) => path.basename(u))
+        .filter(Boolean)
+    )
+  );
+  if (uploadFilenames.length === 0) return;
+
+  for (const filename of uploadFilenames) {
+    const publicPath = `/uploads/${filename}`;
+    const [imgRefs, catRefs] = await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(productImages)
+        .where(eq(productImages.imageUrl, publicPath)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(categories)
+        .where(eq(categories.imageUrl, publicPath)),
+    ]);
+
+    if ((imgRefs[0]?.count ?? 0) > 0 || (catRefs[0]?.count ?? 0) > 0) {
+      continue;
+    }
+
+    const originalPath = path.resolve(UPLOADS_DIR, filename);
+    if (originalPath.startsWith(UPLOADS_DIR + path.sep)) {
+      await fs.promises.unlink(originalPath).catch(() => {});
+    }
+    const baseName = path.parse(filename).name;
+    for (const width of RESPONSIVE_WIDTHS) {
+      const variantPath = path.resolve(UPLOAD_VARIANTS_DIR, `${baseName}-${width}w.webp`);
+      if (variantPath.startsWith(UPLOAD_VARIANTS_DIR + path.sep)) {
+        await fs.promises.unlink(variantPath).catch(() => {});
+      }
+    }
+  }
+}
+
 app.delete('/api/admin/products/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const productId = req.params.id;
-    const refs = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(orderItems)
-      .where(eq(orderItems.productId, productId));
-
-    if ((refs[0]?.count ?? 0) > 0) {
-      await db
-        .update(products)
-        .set({ isActive: false, updatedAt: new Date() })
-        .where(eq(products.id, productId));
-      res.json({ archived: true, message: 'Product has existing orders and was archived.' });
+    const productId = req.params.id?.trim();
+    if (!productId) {
+      res.status(400).json({ error: 'Invalid product ID.' });
       return;
     }
 
-    await db.delete(products).where(eq(products.id, productId));
-    res.json({ deleted: true });
+    const result = await db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select({
+          id: products.id,
+          name: products.name,
+          sku: products.sku,
+        })
+        .from(products)
+        .where(eq(products.id, productId))
+        .limit(1);
+
+      if (existingRows.length === 0) {
+        return { status: 'NOT_FOUND' as const };
+      }
+
+      const targetProduct = existingRows[0];
+
+      const variantRows = await tx
+        .select({ id: productVariants.id })
+        .from(productVariants)
+        .where(eq(productVariants.productId, productId));
+      const variantIds = variantRows.map((v) => v.id);
+
+      const refsByProduct = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(orderItems)
+        .where(eq(orderItems.productId, productId));
+
+      let refsByVariantCount = 0;
+      if (variantIds.length > 0) {
+        const refsByVariant = await tx
+          .select({ count: sql<number>`count(*)::int` })
+          .from(orderItems)
+          .where(inArray(orderItems.variantId, variantIds));
+        refsByVariantCount = refsByVariant[0]?.count ?? 0;
+      }
+
+      const orderRefCount = Math.max(refsByProduct[0]?.count ?? 0, refsByVariantCount);
+
+      if (orderRefCount > 0) {
+        return {
+          status: 'HAS_ORDERS' as const,
+          product: targetProduct,
+          orderCount: orderRefCount,
+        };
+      }
+
+      const imageRows = await tx
+        .select({ imageUrl: productImages.imageUrl })
+        .from(productImages)
+        .where(eq(productImages.productId, productId));
+      const imageUrls = imageRows.map((r) => r.imageUrl);
+
+      if (variantIds.length > 0) {
+        await tx.delete(inventory).where(inArray(inventory.variantId, variantIds));
+        await tx.delete(productVariants).where(eq(productVariants.productId, productId));
+      }
+      await tx.delete(productImages).where(eq(productImages.productId, productId));
+      await tx
+        .delete(productCategoryAssignments)
+        .where(eq(productCategoryAssignments.productId, productId));
+
+      const deletedRows = await tx
+        .delete(products)
+        .where(eq(products.id, productId))
+        .returning({ id: products.id, name: products.name, sku: products.sku });
+
+      if (deletedRows.length === 0) {
+        return { status: 'NOT_FOUND' as const };
+      }
+
+      return {
+        status: 'DELETED' as const,
+        product: deletedRows[0],
+        imageUrls,
+      };
+    });
+
+    if (result.status === 'NOT_FOUND') {
+      res.status(404).json({ error: 'Product was not found or has already been deleted.' });
+      return;
+    }
+
+    if (result.status === 'HAS_ORDERS') {
+      res.status(409).json({
+        deleted: false,
+        hasOrderHistory: true,
+        orderCount: result.orderCount,
+        canArchive: true,
+        error: `Cannot permanently delete "${result.product.name}" because it is linked to ${result.orderCount} historical order item${result.orderCount === 1 ? '' : 's'}. Archive the product instead to remove it from the storefront while preserving financial and order records.`,
+      });
+      return;
+    }
+
+    await cleanupUnusedUploadFiles(result.imageUrls);
+
+    res.json({
+      deleted: true,
+      deletedId: result.product.id,
+      sku: result.product.sku,
+      message: `${result.product.name} (${result.product.sku}) was permanently deleted.`,
+    });
   } catch (error) {
     console.error('Delete product failed:', error);
-    res.status(500).json({ error: 'Unable to delete product.' });
+    res.status(500).json({
+      error:
+        error instanceof Error && error.message
+          ? `Unable to delete product: ${error.message}`
+          : 'Unable to delete product due to a database error.',
+    });
   }
 });
 

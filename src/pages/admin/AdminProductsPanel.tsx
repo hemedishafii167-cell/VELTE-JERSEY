@@ -1,15 +1,30 @@
-import React, { useEffect, useState } from 'react';
-import { Archive, Check, Edit3, Plus, Star, Trash2, Upload, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  Check,
+  Edit3,
+  Plus,
+  RotateCcw,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { uploadAdminImage } from '../../lib/uploadImage.ts';
 import { formatCategorySku, getCategorySkuCode } from '../../lib/sku.ts';
 import { ProductImage } from '../../components/ProductImage.tsx';
 import type { CategoryDTO, ProductDTO } from '../../types/velte.ts';
 
+type CatalogueStatusFilter = 'active' | 'archived' | 'all';
+
 interface AdminProductsPanelProps {
   products: ProductDTO[];
   categories: CategoryDTO[];
   onRefresh: () => Promise<void>;
+  onProductRemoved?: (deletedId: string) => void;
+  onProductUpdated?: (product: ProductDTO) => void;
 }
 
 const DEFAULT_SIZES = ['XS', 'S', 'M', 'L', 'XL', 'XXL'];
@@ -115,9 +130,18 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
   products,
   categories,
   onRefresh,
+  onProductRemoved,
+  onProductUpdated,
 }) => {
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ProductFormState>(() => buildEmptyForm(categories));
+  const [statusFilter, setStatusFilter] = useState<CatalogueStatusFilter>('active');
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<ProductDTO | null>(null);
+  const [blockedOrderDelete, setBlockedOrderDelete] = useState<{
+    product: ProductDTO;
+    message: string;
+  } | null>(null);
+  const [busyProductId, setBusyProductId] = useState<string | null>(null);
   const [nextSkuPreview, setNextSkuPreview] = useState<string>('');
   const [loadingSkuPreview, setLoadingSkuPreview] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -377,37 +401,123 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
     }
   };
 
-  const handleToggleArchive = async (p: ProductDTO) => {
+  const handleArchiveOrRestore = async (p: ProductDTO, nextActive: boolean) => {
+    setBusyProductId(p.id);
+    setFeedback(null);
+    setBlockedOrderDelete(null);
+    setConfirmDeleteProduct(null);
     try {
       const res = await authFetch(`/api/admin/products/${p.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ isActive: !p.isActive }),
+        body: JSON.stringify({ isActive: nextActive }),
       });
-      if (res.ok) await onRefresh();
-    } catch {
-      // Ignore
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text:
+            data.error ||
+            `Could not ${nextActive ? 'restore' : 'archive'} ${p.name}. Please try again.`,
+        });
+        return;
+      }
+
+      if (data.product && onProductUpdated) {
+        onProductUpdated(data.product as ProductDTO);
+      }
+      setFeedback({
+        type: 'success',
+        text: nextActive
+          ? `${p.name} restored to active catalogue and storefront.`
+          : `${p.name} archived and removed from the active catalogue and storefront.`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : `Network error while trying to ${nextActive ? 'restore' : 'archive'} ${p.name}.`,
+      });
+    } finally {
+      setBusyProductId(null);
     }
   };
 
-  const handleDelete = async (p: ProductDTO) => {
+  const handleRequestDelete = (p: ProductDTO) => {
+    setFeedback(null);
+    setBlockedOrderDelete(null);
+    setConfirmDeleteProduct(p);
+  };
+
+  const handleConfirmDelete = async (p: ProductDTO) => {
+    setBusyProductId(p.id);
+    setFeedback(null);
+    setBlockedOrderDelete(null);
     try {
       const res = await authFetch(`/api/admin/products/${p.id}`, {
         method: 'DELETE',
       });
-      const data = await res.json();
-      if (res.ok) {
-        setFeedback({
-          type: 'success',
-          text: data.archived
-            ? `${p.name} has order history and was archived.`
-            : `${p.name} deleted.`,
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 409 && data.hasOrderHistory) {
+        setConfirmDeleteProduct(null);
+        setBlockedOrderDelete({
+          product: p,
+          message:
+            data.error ||
+            `${p.name} has historical order records and cannot be permanently deleted. Archive it instead.`,
         });
-        await onRefresh();
+        return;
       }
-    } catch {
-      setFeedback({ type: 'error', text: 'Unable to delete product.' });
+
+      if (!res.ok || !data.deleted) {
+        setConfirmDeleteProduct(null);
+        setFeedback({
+          type: 'error',
+          text: data.error || `Failed to delete ${p.name}. Product was not removed.`,
+        });
+        return;
+      }
+
+      setConfirmDeleteProduct(null);
+      if (form.id === p.id) {
+        setFormOpen(false);
+      }
+      if (onProductRemoved) {
+        onProductRemoved(p.id);
+      }
+      setFeedback({
+        type: 'success',
+        text: data.message || `${p.name} (${p.sku}) permanently deleted.`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setConfirmDeleteProduct(null);
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : `Network error while deleting ${p.name}. Product remains in catalogue.`,
+      });
+    } finally {
+      setBusyProductId(null);
     }
   };
+
+  const activeProducts = useMemo(() => products.filter((p) => p.isActive), [products]);
+  const archivedProducts = useMemo(() => products.filter((p) => !p.isActive), [products]);
+  const visibleProducts = useMemo(() => {
+    if (statusFilter === 'active') return activeProducts;
+    if (statusFilter === 'archived') return archivedProducts;
+    return products;
+  }, [statusFilter, activeProducts, archivedProducts, products]);
+  const totalVisibleStock = useMemo(
+    () => visibleProducts.reduce((sum, p) => sum + p.totalStock, 0),
+    [visibleProducts]
+  );
 
   const selectedCategoriesList = categories.filter((c) => form.categoryIds.includes(c.id));
   const allCategoriesSelected =
@@ -892,6 +1002,119 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
         </form>
       )}
 
+      {/* Inline Permanent Delete Confirmation */}
+      {confirmDeleteProduct && (
+        <div
+          role="alertdialog"
+          aria-labelledby="confirm-delete-title"
+          className="bg-red-50 border border-red-300 rounded-lg p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs">
+              <p id="confirm-delete-title" className="font-bold uppercase tracking-wider text-red-900">
+                Confirm Permanent Deletion
+              </p>
+              <p className="text-red-800 leading-relaxed">
+                Are you sure you want to permanently delete{' '}
+                <strong>{confirmDeleteProduct.name}</strong> (
+                <span className="font-mono">{confirmDeleteProduct.sku}</span>)? This removes the
+                product, images, category assignments, variants, and inventory from the database.
+                This cannot be undone.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={busyProductId === confirmDeleteProduct.id}
+              onClick={() => void handleConfirmDelete(confirmDeleteProduct)}
+              className="px-4 py-2 bg-red-700 text-white hover:bg-red-800 rounded-md text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+            >
+              {busyProductId === confirmDeleteProduct.id
+                ? 'Deleting...'
+                : 'Confirm Permanent Delete'}
+            </button>
+            <button
+              type="button"
+              disabled={busyProductId === confirmDeleteProduct.id}
+              onClick={() => setConfirmDeleteProduct(null)}
+              className="px-3 py-2 bg-white border border-red-300 text-red-900 rounded-md text-xs font-semibold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Historical Order Retention Warning + Archive Option */}
+      {blockedOrderDelete && (
+        <div
+          role="alert"
+          className="bg-amber-50 border border-amber-300 rounded-lg p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs">
+              <p className="font-bold uppercase tracking-wider text-amber-950">
+                Permanent Deletion Restricted — Order History Preserved
+              </p>
+              <p className="text-amber-900 leading-relaxed">{blockedOrderDelete.message}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {blockedOrderDelete.product.isActive && (
+              <button
+                type="button"
+                disabled={busyProductId === blockedOrderDelete.product.id}
+                onClick={() => void handleArchiveOrRestore(blockedOrderDelete.product, false)}
+                className="px-4 py-2 bg-[#101010] text-white hover:bg-[#D4AF37] hover:text-[#101010] rounded-md text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+              >
+                Archive Product Instead
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setBlockedOrderDelete(null)}
+              className="px-3 py-2 bg-white border border-amber-300 text-amber-950 rounded-md text-xs font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Catalogue Status Filters & Live Stock Summary */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white border border-[#101010]/10 rounded-lg px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'active', label: `Active Products (${activeProducts.length})` },
+              { id: 'archived', label: `Archived Products (${archivedProducts.length})` },
+              { id: 'all', label: `All Products (${products.length})` },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setStatusFilter(item.id)}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                statusFilter === item.id
+                  ? 'bg-[#101010] text-white'
+                  : 'bg-[#F7F6F2] text-[#101010]/75 hover:text-[#101010]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-xs text-[#101010]/70 font-mono tabular-nums">
+          <span>Showing: {visibleProducts.length}</span>
+          <span>Stock Units: {totalVisibleStock}</span>
+        </div>
+      </div>
+
       {/* Products Table */}
       <div className="bg-white border border-[#101010]/10 rounded-lg overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
@@ -907,16 +1130,25 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-[#101010]/8">
-            {products.length === 0 ? (
+            {visibleProducts.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-10 text-center text-[#101010]/60">
-                  No products in inventory yet. Click <strong>Add Product</strong> above to
-                  create your first VELTE item.
+                  {statusFilter === 'archived'
+                    ? 'No archived products.'
+                    : statusFilter === 'active' && archivedProducts.length > 0
+                      ? 'No active products. Switch to Archived Products to restore an item, or click Add Product to create a new one.'
+                      : (
+                          <>
+                            No products in inventory yet. Click <strong>Add Product</strong> above to
+                            create your first VELTE item.
+                          </>
+                        )}
                 </td>
               </tr>
             ) : (
-              products.map((p) => {
+              visibleProducts.map((p) => {
                 const extraCats = (p.categories ?? []).filter((c) => !c.isPrimary);
+                const isBusy = busyProductId === p.id;
                 return (
                   <tr key={p.id} className="hover:bg-[#F7F6F2]/50">
                     <td className="py-3 px-4">
@@ -958,7 +1190,7 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                     <td className="py-3 px-4 font-mono tabular-nums">{p.totalStock}</td>
                     <td className="py-3 px-4">
                       <span
-                        className={p.isActive ? 'text-emerald-800 font-medium' : 'text-[#101010]/50'}
+                        className={p.isActive ? 'text-emerald-800 font-medium' : 'text-[#101010]/55 font-medium'}
                       >
                         {p.isActive ? 'Active' : 'Archived'}
                       </span>
@@ -967,27 +1199,46 @@ export const AdminProductsPanel: React.FC<AdminProductsPanelProps> = ({
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => openEdit(p)}
-                          title="Edit"
-                          className="p-1.5 text-[#101010]/70 hover:text-[#101010] cursor-pointer"
+                          title="Edit product"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[#101010]/80 hover:bg-[#F7F6F2] hover:text-[#101010] cursor-pointer disabled:opacity-40"
                         >
-                          <Edit3 className="w-4 h-4" />
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
                         </button>
+                        {p.isActive ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleArchiveOrRestore(p, false)}
+                            title="Archive product"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[#9A7B16] hover:bg-amber-50 cursor-pointer disabled:opacity-40"
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                            <span>Archive</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleArchiveOrRestore(p, true)}
+                            title="Restore product"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded text-emerald-800 hover:bg-emerald-50 cursor-pointer disabled:opacity-40"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Restore</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => void handleToggleArchive(p)}
-                          title={p.isActive ? 'Archive' : 'Restore'}
-                          className="p-1.5 text-[#101010]/70 hover:text-[#9A7B16] cursor-pointer"
+                          disabled={isBusy}
+                          onClick={() => handleRequestDelete(p)}
+                          title="Delete product permanently"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-red-700 hover:bg-red-50 cursor-pointer disabled:opacity-40"
                         >
-                          <Archive className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(p)}
-                          title="Delete"
-                          className="p-1.5 text-[#101010]/70 hover:text-red-700 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
                         </button>
                       </div>
                     </td>

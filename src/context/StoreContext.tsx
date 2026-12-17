@@ -221,14 +221,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch('/api/storefront/bootstrap');
+      const res = await fetch('/api/storefront/bootstrap', { cache: 'no-store' });
       if (!res.ok) {
         throw new Error('Failed to load storefront catalogue.');
       }
       const data = await res.json();
       if (data.settings) setSettings(data.settings);
       if (Array.isArray(data.categories)) setCategories(data.categories);
-      if (Array.isArray(data.products)) setProducts(data.products);
+      if (Array.isArray(data.products)) {
+        const activeProducts = data.products as ProductDTO[];
+        setProducts(activeProducts);
+        const validVariantIds = new Set(
+          activeProducts.flatMap((prod) =>
+            prod.variants.filter((v) => v.isActive).map((v) => v.id)
+          )
+        );
+        setCart((prev) => prev.filter((item) => validVariantIds.has(item.variantId)));
+      }
       if (auth.currentUser) {
         await syncAdminStatus();
       }

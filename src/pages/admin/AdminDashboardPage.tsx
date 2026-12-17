@@ -125,9 +125,35 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const handleFullRefresh = async () => {
+  const handleFullRefresh = useCallback(async () => {
     await Promise.all([loadAdminData(), refreshStorefront()]);
-  };
+  }, [loadAdminData, refreshStorefront]);
+
+  const handleProductRemoved = useCallback((deletedId: string) => {
+    setProducts((prev) => {
+      const removed = prev.find((item) => item.id === deletedId);
+      setOverview((ov) =>
+        ov
+          ? {
+              ...ov,
+              totalProducts: Math.max(0, ov.totalProducts - 1),
+              activeProducts: removed?.isActive
+                ? Math.max(0, ov.activeProducts - 1)
+                : ov.activeProducts,
+            }
+          : ov
+      );
+      return prev.filter((item) => item.id !== deletedId);
+    });
+  }, []);
+
+  const handleProductUpdated = useCallback((updatedProduct: ProductDTO) => {
+    setProducts((prev) => {
+      const exists = prev.some((item) => item.id === updatedProduct.id);
+      if (!exists) return [updatedProduct, ...prev];
+      return prev.map((item) => (item.id === updatedProduct.id ? updatedProduct : item));
+    });
+  }, []);
 
   if (!authReady) {
     return (
@@ -390,6 +416,8 @@ export const AdminDashboardPage: React.FC = () => {
             products={products}
             categories={categories}
             onRefresh={handleFullRefresh}
+            onProductRemoved={handleProductRemoved}
+            onProductUpdated={handleProductUpdated}
           />
         )}
 

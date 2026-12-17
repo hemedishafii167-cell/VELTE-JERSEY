@@ -25,6 +25,7 @@ export const categories = pgTable('categories', {
   slug: text('slug').notNull().unique(),
   description: text('description').default('').notNull(),
   imageUrl: text('image_url').default('').notNull(),
+  imagePosition: text('image_position').default('50% 25%').notNull(),
   displayOrder: integer('display_order').default(0).notNull(),
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),

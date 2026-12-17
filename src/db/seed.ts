@@ -31,11 +31,25 @@ export async function ensureInitialData(): Promise<void> {
         })
         .onConflictDoNothing();
 
+      try {
+        await db.execute(
+          sql`ALTER TABLE categories ADD COLUMN IF NOT EXISTS image_position text NOT NULL DEFAULT '50% 25%'`
+        );
+      } catch {
+        // Non-owner runtime DB roles apply schema updates via drizzle-kit push
+      }
+
       const existingCategories = await db
         .select({ count: sql<number>`count(*)::int` })
         .from(categories);
 
       if ((existingCategories[0]?.count ?? 0) > 0) {
+        await db.execute(
+          sql`UPDATE categories SET image_url = '/src/assets/images/campaign_lifestyle_velte_1797514539297.jpg', image_position = '50% 20%' WHERE slug = 'lifestyle' AND image_url = '/src/assets/images/product_lifestyle_track_set_1797415424551.jpg'`
+        );
+        await db.execute(
+          sql`UPDATE categories SET image_url = '/src/assets/images/campaign_running_collection_1797514516003.jpg', image_position = '50% 18%' WHERE slug = 'running' AND image_url = '/src/assets/images/product_running_kit_1797415424859.jpg'`
+        );
         return;
       }
 
@@ -48,6 +62,7 @@ export async function ensureInitialData(): Promise<void> {
             description:
               'Signature national-inspired matchday silhouettes pairing obsidian structure with champagne gold and subtle Tanzanian tricolour detailing.',
             imageUrl: '/assets/aistudio/image_86b3e0f7.png',
+            imagePosition: '50% 25%',
             displayOrder: 1,
             isActive: true,
           },
@@ -57,6 +72,7 @@ export async function ensureInitialData(): Promise<void> {
             description:
               'Engineered matchday and training jerseys built for pitch agility and off-pitch culture.',
             imageUrl: '/assets/aistudio/Premium_VELTE_Kilimanjaro_Jersey_37e23949.png',
+            imagePosition: '50% 28%',
             displayOrder: 2,
             isActive: true,
           },
@@ -65,7 +81,8 @@ export async function ensureInitialData(): Promise<void> {
             slug: 'lifestyle',
             description:
               'Heavyweight studio fleece, track outerwear, and tailored off-pitch silhouettes.',
-            imageUrl: '/src/assets/images/product_lifestyle_track_set_1797415424551.jpg',
+            imageUrl: '/src/assets/images/campaign_lifestyle_velte_1797514539297.jpg',
+            imagePosition: '50% 20%',
             displayOrder: 3,
             isActive: true,
           },
@@ -74,7 +91,8 @@ export async function ensureInitialData(): Promise<void> {
             slug: 'running',
             description:
               'Ultralight breathable singlets and technical split shorts tested for East African endurance.',
-            imageUrl: '/src/assets/images/product_running_kit_1797415424859.jpg',
+            imageUrl: '/src/assets/images/campaign_running_collection_1797514516003.jpg',
+            imagePosition: '50% 18%',
             displayOrder: 4,
             isActive: true,
           },

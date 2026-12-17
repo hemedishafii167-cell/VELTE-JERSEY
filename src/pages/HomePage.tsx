@@ -1,10 +1,30 @@
 import React, { useState } from 'react';
-import { ArrowRight, CheckCircle2, Upload } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Move, Shield, Upload, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
-import { ProductImage } from '../components/ProductImage.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import { uploadAdminImage } from '../lib/uploadImage.ts';
+
+function parseObjectPosition(pos?: string): { x: number; y: number } {
+  const raw = (pos || '50% 25%').trim().toLowerCase();
+  if (raw === 'center') return { x: 50, y: 50 };
+  if (raw === 'top') return { x: 50, y: 15 };
+  if (raw === 'bottom') return { x: 50, y: 85 };
+  const matches = raw.match(/(-?\d+(?:\.\d+)?)%/g);
+  if (matches && matches.length >= 2) {
+    const x = Math.min(100, Math.max(0, Math.round(parseFloat(matches[0]))));
+    const y = Math.min(100, Math.max(0, Math.round(parseFloat(matches[1]))));
+    return { x, y };
+  }
+  return { x: 50, y: 25 };
+}
+
+function buildCampaignSrcSet(src: string): string | undefined {
+  if (!src.startsWith('/uploads/') || src.includes('?')) {
+    return undefined;
+  }
+  return `${src}?w=480 480w, ${src}?w=960 960w, ${src} 1600w`;
+}
 
 export const HomePage: React.FC = () => {
   const { navigate, categories, products, loading, isAdmin, refreshStorefront } = useStore();
@@ -12,6 +32,10 @@ export const HomePage: React.FC = () => {
   const [newsletterStatus, setNewsletterStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
   const [newsletterMessage, setNewsletterMessage] = useState('');
   const [uploadingCategoryId, setUploadingCategoryId] = useState<string | null>(null);
+  const [editingFocalId, setEditingFocalId] = useState<string | null>(null);
+  const [draftFocal, setDraftFocal] = useState<{ x: number; y: number }>({ x: 50, y: 25 });
+  const [savingFocalId, setSavingFocalId] = useState<string | null>(null);
+  const [brokenTileIds, setBrokenTileIds] = useState<Record<string, boolean>>({});
   const [categoryUploadFeedback, setCategoryUploadFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -35,10 +59,11 @@ export const HomePage: React.FC = () => {
         });
         return;
       }
+      setBrokenTileIds((prev) => ({ ...prev, [categoryId]: false }));
       await refreshStorefront();
       setCategoryUploadFeedback({
         type: 'success',
-        text: `${categoryName} image updated.`,
+        text: `${categoryName} campaign image updated.`,
       });
     } catch (err) {
       setCategoryUploadFeedback({
@@ -50,6 +75,39 @@ export const HomePage: React.FC = () => {
     }
   };
 
+  const handleSaveFocalPoint = async (categoryId: string, categoryName: string) => {
+    const positionValue = `${draftFocal.x}% ${draftFocal.y}%`;
+    setSavingFocalId(categoryId);
+    setCategoryUploadFeedback(null);
+    try {
+      const res = await authFetch(`/api/admin/categories/${categoryId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ imagePosition: positionValue }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setCategoryUploadFeedback({
+          type: 'error',
+          text: data.error || `Could not update focal position for ${categoryName}.`,
+        });
+        return;
+      }
+      setEditingFocalId(null);
+      await refreshStorefront();
+      setCategoryUploadFeedback({
+        type: 'success',
+        text: `${categoryName} focal position saved (${positionValue}).`,
+      });
+    } catch (err) {
+      setCategoryUploadFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to save focal position.',
+      });
+    } finally {
+      setSavingFocalId(null);
+    }
+  };
+
   const newArrivals = products.filter((p) => p.isNewArrival).slice(0, 3);
   const bestSellers = products.filter((p) => p.isBestSeller).slice(0, 3);
 
@@ -58,6 +116,20 @@ export const HomePage: React.FC = () => {
     football: '/collections/football',
     lifestyle: '/collections/lifestyle',
     running: '/collections/running',
+  };
+
+  const collectionLabelBySlug: Record<string, string> = {
+    tanzania: 'Heritage Line',
+    football: 'Matchday Kits',
+    lifestyle: 'Off-Pitch Studio',
+    running: 'Endurance Tech',
+  };
+
+  const defaultPositionBySlug: Record<string, string> = {
+    tanzania: '50% 25%',
+    football: '50% 28%',
+    lifestyle: '50% 20%',
+    running: '50% 18%',
   };
 
   const handleNewsletterSubmit = async (e: React.FormEvent) => {
@@ -170,129 +242,284 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* C. Featured Collections */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-20 space-y-12">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-2">
-            <p className="text-xs font-semibold tracking-[0.18em] uppercase text-[#9A7B16]">
-              Curated Lines
-            </p>
-            <h2 className="font-display text-3xl sm:text-4xl font-bold uppercase tracking-tight text-[#101010]">
-              Featured Collections
-            </h2>
+      {/* C. Featured Collections — Full-Bleed Sportswear Campaign Tiles */}
+      <section className="bg-[#F5F1E8] text-[#101010]">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-24 space-y-10">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold tracking-[0.2em] uppercase text-[#9A7B16]">
+                Curated Lines
+              </p>
+              <h2 className="font-display text-3xl sm:text-5xl font-bold uppercase tracking-tight text-[#101010]">
+                Featured Collections
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/shop')}
+              className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold tracking-[0.14em] uppercase text-[#101010] hover:text-[#9A7B16] transition-colors cursor-pointer self-start sm:self-auto whitespace-nowrap"
+            >
+              <span>View Full Catalogue</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate('/shop')}
-            className="inline-flex items-center gap-2 text-sm font-semibold text-[#101010] hover:text-[#9A7B16] transition-colors cursor-pointer"
-          >
-            <span>View Full Catalogue</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-        </div>
 
-        {isAdmin && categoryUploadFeedback && (
-          <div
-            className={`p-3 rounded-md text-xs font-medium ${
-              categoryUploadFeedback.type === 'success'
-                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                : 'bg-red-50 text-red-700 border border-red-200'
-            }`}
-          >
-            {categoryUploadFeedback.text}
-          </div>
-        )}
+          {isAdmin && categoryUploadFeedback && (
+            <div
+              className={`p-3 rounded-md text-xs font-medium ${
+                categoryUploadFeedback.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-red-50 text-red-700 border border-red-200'
+              }`}
+            >
+              {categoryUploadFeedback.text}
+            </div>
+          )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {categories.map((cat) => {
-            const target = collectionRouteBySlug[cat.slug] || `/shop?category=${cat.slug}`;
-            const isUploading = uploadingCategoryId === cat.id;
-            return (
-              <div
-                key={cat.id}
-                className="group relative bg-white border border-[#101010]/10 rounded-lg overflow-hidden flex flex-col transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-md"
-              >
-                <div className="relative aspect-[4/3] bg-[#F7F6F2] overflow-hidden">
+          <div className="grid grid-cols-1 min-[400px]:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5">
+            {categories.map((cat) => {
+              const target = collectionRouteBySlug[cat.slug] || `/shop?category=${cat.slug}`;
+              const campaignLabel = collectionLabelBySlug[cat.slug] || 'VELTE Collection';
+              const isUploading = uploadingCategoryId === cat.id;
+              const isEditingFocal = isAdmin && editingFocalId === cat.id;
+              const isSavingFocal = savingFocalId === cat.id;
+              const activePosition = isEditingFocal
+                ? `${draftFocal.x}% ${draftFocal.y}%`
+                : cat.imagePosition || defaultPositionBySlug[cat.slug] || '50% 25%';
+              const cleanImgSrc = cat.imageUrl?.trim() || '';
+              const srcSet = cleanImgSrc ? buildCampaignSrcSet(cleanImgSrc) : undefined;
+              const isBroken = Boolean(brokenTileIds[cat.id]) || !cleanImgSrc;
+
+              return (
+                <article
+                  key={cat.id}
+                  className="group relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-[#101010] flex flex-col justify-end isolate"
+                >
+                  {/* Full-bleed campaign link covering entire tile */}
                   <a
                     href={target}
                     onClick={(e) => {
                       e.preventDefault();
                       navigate(target);
                     }}
-                    className="block w-full h-full"
+                    aria-label={`${cat.name} — Explore Collection`}
+                    className="absolute inset-0 z-0 block focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]"
                   >
-                    {cat.imageUrl.startsWith('/uploads/') ? (
-                      <ProductImage
-                        src={cat.imageUrl}
-                        alt={cat.name}
-                        fallbackTitle={cat.name}
-                        aspectClassName="aspect-[4/3]"
-                        sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
-                        imgClassName="transition-transform duration-300 group-hover:scale-[1.04]"
+                    {!isBroken ? (
+                      <img
+                        src={cleanImgSrc}
+                        srcSet={srcSet}
+                        sizes={
+                          srcSet
+                            ? '(max-width: 639px) 50vw, (max-width: 1023px) 50vw, 25vw'
+                            : undefined
+                        }
+                        alt={`${cat.name} sportswear campaign`}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenTileIds((prev) => ({ ...prev, [cat.id]: true }))
+                        }
+                        style={{ objectPosition: activePosition }}
+                        className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-[1.06] will-change-transform"
                       />
                     ) : (
-                      <img
-                        src={cat.imageUrl}
-                        alt={cat.name}
-                        referrerPolicy="no-referrer"
-                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.04] ${
-                          cat.imageUrl.includes('Premium_VELTE_Kilimanjaro_Jersey')
-                            ? 'object-[50%_38%]'
-                            : cat.imageUrl.includes('image_86b3e0f7')
-                              ? 'object-[50%_28%]'
-                              : 'object-center'
-                        }`}
-                      />
+                      <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#101010] via-[#1B1B1B] to-[#2B2514] text-white/80 p-6 text-center">
+                        <Shield className="w-8 h-8 text-[#D4AF37] mb-3" />
+                        <span className="font-display text-lg uppercase tracking-wider">
+                          {cat.name}
+                        </span>
+                      </div>
                     )}
+
+                    {/* Dark gradient scrim for crisp bottom-left white typography */}
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-[#080808]/95 via-[#080808]/35 to-black/15 transition-opacity duration-300 group-hover:opacity-95"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 ring-1 ring-inset ring-white/10 group-hover:ring-[#D4AF37]/75 rounded-lg transition-colors duration-300 pointer-events-none"
+                    />
                   </a>
+
+                  {/* Admin-only Image Replacement & Focal Positioning Controls (Hidden from shoppers) */}
                   {isAdmin && (
-                    <label
+                    <div
                       onClick={(e) => e.stopPropagation()}
-                      className="absolute top-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#101010]/85 text-white hover:bg-[#D4AF37] hover:text-[#101010] backdrop-blur-sm text-[11px] font-semibold uppercase tracking-wider cursor-pointer transition-colors shadow-sm"
+                      className="absolute top-2.5 right-2.5 z-20 flex flex-wrap items-center justify-end gap-1.5"
                     >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{isUploading ? 'Uploading...' : 'Change Image'}</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        disabled={isUploading}
-                        className="sr-only"
-                        onChange={(e) => {
-                          void handleCategoryImageUpload(
-                            cat.id,
-                            cat.name,
-                            e.target.files?.[0] ?? null
-                          );
-                          e.currentTarget.value = '';
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (isEditingFocal) {
+                            setEditingFocalId(null);
+                          } else {
+                            setDraftFocal(
+                              parseObjectPosition(
+                                cat.imagePosition || defaultPositionBySlug[cat.slug]
+                              )
+                            );
+                            setEditingFocalId(cat.id);
+                          }
                         }}
-                      />
-                    </label>
+                        aria-label={`Adjust focal position for ${cat.name}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider cursor-pointer transition-colors shadow-sm backdrop-blur-sm ${
+                          isEditingFocal
+                            ? 'bg-[#D4AF37] text-[#101010]'
+                            : 'bg-[#101010]/85 text-white hover:bg-[#D4AF37] hover:text-[#101010]'
+                        }`}
+                      >
+                        <Move className="w-3 h-3" />
+                        <span>Focus</span>
+                      </button>
+
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#101010]/85 text-white hover:bg-[#D4AF37] hover:text-[#101010] backdrop-blur-sm text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider cursor-pointer transition-colors shadow-sm">
+                        <Upload className="w-3 h-3" />
+                        <span>{isUploading ? 'Uploading...' : 'Change Image'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={isUploading}
+                          className="sr-only"
+                          onChange={(e) => {
+                            void handleCategoryImageUpload(
+                              cat.id,
+                              cat.name,
+                              e.target.files?.[0] ?? null
+                            );
+                            e.currentTarget.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
                   )}
-                </div>
-                <a
-                  href={target}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigate(target);
-                  }}
-                  className="p-5 flex-1 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-1.5">
-                    <h3 className="font-display text-xl font-bold uppercase tracking-wide text-[#101010] group-hover:text-[#9A7B16] transition-colors">
+
+                  {/* Admin-only Inline Focal Point Adjuster Popover */}
+                  {isEditingFocal && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute inset-x-2.5 top-12 z-30 bg-[#101010]/95 text-white border border-[#D4AF37]/40 rounded-md p-3 space-y-2.5 shadow-xl backdrop-blur-md"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#D4AF37]">
+                          Focal Point ({draftFocal.x}% · {draftFocal.y}%)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingFocalId(null)}
+                          aria-label="Close focal point editor"
+                          className="p-0.5 text-white/60 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1">
+                        {[
+                          { label: 'Top', x: 50, y: 15 },
+                          { label: 'Upper', x: 50, y: 30 },
+                          { label: 'Center', x: 50, y: 50 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setDraftFocal({ x: preset.x, y: preset.y })}
+                            className={`py-1 px-1.5 rounded text-[10px] font-semibold uppercase tracking-wider cursor-pointer transition-colors ${
+                              draftFocal.x === preset.x && draftFocal.y === preset.y
+                                ? 'bg-[#D4AF37] text-[#101010]'
+                                : 'bg-white/10 text-white/80 hover:bg-white/20'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="space-y-1.5 text-[10px]">
+                        <label className="flex items-center justify-between gap-2">
+                          <span className="text-white/70 uppercase tracking-wider w-6">X</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={draftFocal.x}
+                            onChange={(e) =>
+                              setDraftFocal((prev) => ({
+                                ...prev,
+                                x: Number(e.target.value),
+                              }))
+                            }
+                            className="flex-1 accent-[#D4AF37] cursor-pointer"
+                          />
+                          <span className="font-mono tabular-nums w-8 text-right">
+                            {draftFocal.x}%
+                          </span>
+                        </label>
+                        <label className="flex items-center justify-between gap-2">
+                          <span className="text-white/70 uppercase tracking-wider w-6">Y</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={draftFocal.y}
+                            onChange={(e) =>
+                              setDraftFocal((prev) => ({
+                                ...prev,
+                                y: Number(e.target.value),
+                              }))
+                            }
+                            className="flex-1 accent-[#D4AF37] cursor-pointer"
+                          />
+                          <span className="font-mono tabular-nums w-8 text-right">
+                            {draftFocal.y}%
+                          </span>
+                        </label>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingFocalId(null)}
+                          className="px-2.5 py-1 rounded text-[10px] font-semibold uppercase tracking-wider bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSavingFocal}
+                          onClick={() => void handleSaveFocalPoint(cat.id, cat.name)}
+                          className="px-2.5 py-1 rounded text-[10px] font-bold uppercase tracking-wider bg-[#D4AF37] text-[#101010] hover:bg-white cursor-pointer disabled:opacity-60"
+                        >
+                          {isSavingFocal ? 'Saving...' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Bottom-Left Editorial Campaign Overlay */}
+                  <div className="relative z-10 pointer-events-none p-3.5 sm:p-6 lg:p-7 space-y-1.5 sm:space-y-2.5">
+                    <p className="text-[10px] sm:text-[11px] font-semibold tracking-[0.16em] sm:tracking-[0.2em] uppercase text-[#D4AF37]">
+                      {campaignLabel}
+                    </p>
+                    <h3
+                      className="font-display text-xl sm:text-2xl xl:text-[1.85rem] font-bold uppercase tracking-tight leading-[1.02] text-white"
+                      style={{ textWrap: 'balance' }}
+                    >
                       {cat.name}
                     </h3>
-                    <p className="text-xs text-[#101010]/65 leading-relaxed line-clamp-2">
-                      {cat.description}
-                    </p>
+                    <div className="pt-0.5 sm:pt-1">
+                      <span className="inline-flex items-center gap-1.5 sm:gap-2 text-[9px] min-[460px]:text-[10px] sm:text-xs font-bold tracking-[0.12em] sm:tracking-[0.16em] uppercase text-white group-hover:text-[#D4AF37] border-b border-white/35 group-hover:border-[#D4AF37] pb-0.5 transition-colors whitespace-nowrap">
+                        <span>EXPLORE COLLECTION</span>
+                        <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5 transition-transform duration-300 group-hover:translate-x-1" />
+                      </span>
+                    </div>
                   </div>
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#101010]">
-                    <span>Explore</span>
-                    <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-                  </div>
-                </a>
-              </div>
-            );
-          })}
+                </article>
+              );
+            })}
+          </div>
         </div>
       </section>
 

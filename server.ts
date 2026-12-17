@@ -1091,12 +1091,21 @@ app.get('/api/admin/categories', requireAuth, requireAdmin, async (_req, res) =>
   }
 });
 
+function sanitizeImagePosition(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 32);
+  if (!trimmed) return undefined;
+  if (!/^[a-zA-Z0-9%\s.-]+$/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 app.post('/api/admin/categories', requireAuth, requireAdmin, async (req, res) => {
   try {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const slug = slugify(typeof req.body?.slug === 'string' && req.body.slug.trim() ? req.body.slug : name);
     const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    const imagePosition = sanitizeImagePosition(req.body?.imagePosition) ?? '50% 25%';
     const displayOrder = Number(req.body?.displayOrder ?? 10);
 
     if (!name || !slug) {
@@ -1111,6 +1120,7 @@ app.post('/api/admin/categories', requireAuth, requireAdmin, async (req, res) =>
         slug,
         description,
         imageUrl,
+        imagePosition,
         displayOrder: Number.isFinite(displayOrder) ? displayOrder : 10,
         isActive: req.body?.isActive !== false,
       })
@@ -1136,6 +1146,7 @@ app.patch('/api/admin/categories/:id', requireAuth, requireAdmin, async (req, re
       return;
     }
     const current = existing[0];
+    const nextPosition = sanitizeImagePosition(req.body?.imagePosition) ?? current.imagePosition;
     const [updated] = await db
       .update(categories)
       .set({
@@ -1146,6 +1157,7 @@ app.patch('/api/admin/categories/:id', requireAuth, requireAdmin, async (req, re
             : current.description,
         imageUrl:
           typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : current.imageUrl,
+        imagePosition: nextPosition,
         displayOrder:
           req.body?.displayOrder !== undefined
             ? Number(req.body.displayOrder)

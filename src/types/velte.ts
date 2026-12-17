@@ -16,6 +16,7 @@ export interface CategoryDTO {
   slug: string;
   description: string;
   imageUrl: string;
+  imagePosition?: string;
   displayOrder: number;
   isActive: boolean;
 }
